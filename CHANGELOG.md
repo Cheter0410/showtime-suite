@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.0.2
+
+- New app in the catalog: Maestro, click, cues and conductor screen (in development, no download yet).
+
 ## 1.0.1
 
 - Developer section: when git cannot read a source folder, it says why in git's own words (e.g.

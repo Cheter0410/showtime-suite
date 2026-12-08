@@ -59,6 +59,8 @@ All live side by side in `~/Desktop/dev` (folder names in lower case):
 | `showtime-suite` | Cheter0410/showtime-suite | Cheter0410/showtime-suite-releases |
 | `beamweave` | Cheter0410/beamweave | Cheter0410/beamweave-releases |
 | `blueprint` | jay212-1/blueprint | jay212-1/blueprint-releases |
+| `pulse` | jay212-1/pulse | jay212-1/pulse-releases |
+| `maestro` | jay212-1/maestro | jay212-1/maestro-releases |
 
 Showtime Suite installs, updates and starts the others; its catalog is `showtime-suite/apps.json`.
 

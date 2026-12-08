@@ -149,6 +149,7 @@ pub fn built_in_icon(id: &str) -> Option<&'static [u8]> {
         "lantern" => Some(include_bytes!("../assets/apps/lantern.png")),
         "blueprint" => Some(include_bytes!("../assets/apps/blueprint.png")),
         "pulse" => Some(include_bytes!("../assets/apps/pulse.png")),
+        "maestro" => Some(include_bytes!("../assets/apps/maestro.png")),
         _ => None,
     }
 }
