@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.3
+
+- Settings, the catalog cache and fixed menu entries are replaced in one step, so a crash never leaves a cut-off file.
+- A download that ends early is refused even when GitHub gives no checksum.
+- Source formatted with rustfmt.
+
 ## 1.0.2
 
 - New app in the catalog: Maestro, click, cues and conductor screen (in development, no download yet).

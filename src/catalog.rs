@@ -112,7 +112,7 @@ impl Catalog {
             if let Some(d) = f.parent() {
                 let _ = std::fs::create_dir_all(d);
             }
-            let _ = std::fs::write(f, &text);
+            let _ = crate::paths::write_replacing(&f, text.as_bytes());
         }
         Ok(c.merged_with(&Self::built_in()))
     }

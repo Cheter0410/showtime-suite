@@ -10,53 +10,80 @@ fn release(def: &AppDef, version: &str) -> Release {
     let name = if cfg!(target_os = "macos") {
         format!("{}-{version}.dmg", def.id)
     } else if cfg!(target_os = "windows") {
-        let w = def.windows.as_ref().map(|w| (w.asset_prefix.clone(), w.asset_suffix.clone())).unwrap_or_default();
+        let w = def
+            .windows
+            .as_ref()
+            .map(|w| (w.asset_prefix.clone(), w.asset_suffix.clone()))
+            .unwrap_or_default();
         format!("{}{version}{}", w.0, w.1)
     } else {
-        format!("{}-{version}{}", def.id, def.linux.as_ref().map(|l| l.asset_suffix.clone()).unwrap_or_default())
+        format!(
+            "{}-{version}{}",
+            def.id,
+            def.linux
+                .as_ref()
+                .map(|l| l.asset_suffix.clone())
+                .unwrap_or_default()
+        )
     };
     Release {
         version: version.into(),
         notes: "- Start screen and setup wizard.\n- Fixes.".into(),
         page: String::new(),
-        assets: vec![github::Asset { name, url: String::new(), size: 48_000_000, sha256: None }],
+        assets: vec![github::Asset {
+            name,
+            url: String::new(),
+            size: 48_000_000,
+            sha256: None,
+        }],
     }
 }
 
 fn installed(version: &str) -> Option<Installed> {
-    Some(Installed { version: Some(version.into()), path: PathBuf::from("/Applications/Example.app") })
+    Some(Installed {
+        version: Some(version.into()),
+        path: PathBuf::from("/Applications/Example.app"),
+    })
 }
 
 /// Show Master with an update, Beamweave running, Lantern not installed.
 fn launcher(size: [f32; 2], dev_mode: bool) -> Harness<'static, Launcher> {
-    let mut h = Harness::builder().with_size(egui::vec2(size[0], size[1])).wgpu().build_eframe(move |cc| {
-        let settings = Settings { dev_mode, ..Settings::default() };
-        let mut l = Launcher::offline(&cc.egui_ctx, settings, Catalog::built_in());
-        // Never look at what is really installed during the test.
-        l.last_detect = Instant::now() + Duration::from_secs(3600);
-        for c in &mut l.cards {
-            c.detected = true;
-            match c.def.id.as_str() {
-                "showmaster" => {
-                    c.installed = installed("0.5.0");
-                    c.latest = Some(Ok(Some(release(&c.def, "0.5.1"))));
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(size[0], size[1]))
+        .wgpu()
+        .build_eframe(move |cc| {
+            let settings = Settings {
+                dev_mode,
+                ..Settings::default()
+            };
+            let mut l = Launcher::offline(&cc.egui_ctx, settings, Catalog::built_in());
+            // Never look at what is really installed during the test.
+            l.last_detect = Instant::now() + Duration::from_secs(3600);
+            for c in &mut l.cards {
+                c.detected = true;
+                match c.def.id.as_str() {
+                    "showmaster" => {
+                        c.installed = installed("0.5.0");
+                        c.latest = Some(Ok(Some(release(&c.def, "0.5.1"))));
+                    }
+                    "beamweave" => {
+                        c.installed = installed("0.7.2");
+                        c.running = true;
+                        c.latest = Some(Ok(Some(release(&c.def, "0.7.2"))));
+                    }
+                    _ => c.latest = Some(Ok(Some(release(&c.def, "0.11.6")))),
                 }
-                "beamweave" => {
-                    c.installed = installed("0.7.2");
-                    c.running = true;
-                    c.latest = Some(Ok(Some(release(&c.def, "0.7.2"))));
-                }
-                _ => c.latest = Some(Ok(Some(release(&c.def, "0.11.6")))),
             }
-        }
-        l
-    });
+            l
+        });
     h.run_steps(4);
     h
 }
 
 fn shot(h: &mut Harness<'static, Launcher>, name: &str) {
-    let Some(dir) = std::env::var_os("SUITE_SHOTS").map(PathBuf::from) else { return };
+    let Some(dir) = std::env::var_os("SUITE_SHOTS").map(PathBuf::from) else {
+        return;
+    };
     let _ = std::fs::create_dir_all(&dir);
     match h.render() {
         Ok(img) => {
@@ -102,7 +129,12 @@ fn remove_asks_first() {
         n.click();
     }
     h.run_steps(4);
-    let c = h.state().cards.iter().find(|c| c.def.id == "showmaster").map(|c| c.confirm_remove);
+    let c = h
+        .state()
+        .cards
+        .iter()
+        .find(|c| c.def.id == "showmaster")
+        .map(|c| c.confirm_remove);
     assert_eq!(c, Some(true), "Show Master asks before it is removed");
     h.get_by_label("Cancel").click();
     h.run_steps(4);
@@ -114,7 +146,10 @@ fn narrow_window_stacks_the_tiles() {
     let mut h = launcher([520.0, 640.0], false);
     let a = h.get_by_label("Show Master").rect();
     let b = h.get_by_label("Beamweave").rect();
-    assert!(b.top() > a.bottom(), "one tile under the other: {a:?} {b:?}");
+    assert!(
+        b.top() > a.bottom(),
+        "one tile under the other: {a:?} {b:?}"
+    );
     shot(&mut h, "suite-3-narrow");
 }
 
@@ -123,7 +158,10 @@ fn medium_window_has_two_columns() {
     let mut h = launcher([820.0, 600.0], false);
     let a = h.get_by_label("Show Master").rect();
     let b = h.get_by_label("Beamweave").rect();
-    assert!((a.top() - b.top()).abs() < 1.0 && b.left() > a.right(), "side by side: {a:?} {b:?}");
+    assert!(
+        (a.top() - b.top()).abs() < 1.0 && b.left() > a.right(),
+        "side by side: {a:?} {b:?}"
+    );
     shot(&mut h, "suite-4-medium");
 }
 

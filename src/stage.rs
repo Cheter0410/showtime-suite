@@ -81,7 +81,12 @@ pub fn banner_image(w: usize, h: usize) -> ColorImage {
                     let d = (u - centre).abs() / half;
                     if d < 1.0 {
                         let edge = (1.0 - d * d).powi(2);
-                        let fade = (0.30 + 0.70 * (1.0 - t)) * if v > FLOOR { 1.0 - (v - FLOOR) / 0.06 } else { 1.0 };
+                        let fade = (0.30 + 0.70 * (1.0 - t))
+                            * if v > FLOOR {
+                                1.0 - (v - FLOOR) / 0.06
+                            } else {
+                                1.0
+                            };
                         let k = 0.46 * edge * fade * haze * power * side;
                         add(&mut c, col, k);
                     }
@@ -102,13 +107,21 @@ pub fn banner_image(w: usize, h: usize) -> ColorImage {
                 let d = (dx * dx + dy * dy).sqrt() / 0.028;
                 if d < 1.6 {
                     let k = (1.0 - d / 1.6).max(0.0).powi(2) * 1.4 * power.max(0.6);
-                    add(&mut c, [col[0] * 0.6 + 0.4, col[1] * 0.6 + 0.4, col[2] * 0.6 + 0.4], k);
+                    add(
+                        &mut c,
+                        [col[0] * 0.6 + 0.4, col[1] * 0.6 + 0.4, col[2] * 0.6 + 0.4],
+                        k,
+                    );
                 }
             }
             // The truss: a bar across the top with its lattice.
             let tv = (v - TRUSS) * hf;
             if (-3.0..3.0).contains(&tv) && u > 0.30 {
-                let lattice = if ((u * wf) as i32 / 6) % 2 == 0 { 0.10 } else { 0.07 };
+                let lattice = if ((u * wf) as i32 / 6) % 2 == 0 {
+                    0.10
+                } else {
+                    0.07
+                };
                 c = [lattice, lattice, lattice + 0.015];
             }
             // The audience in front: dark heads and shoulders.
@@ -164,8 +177,13 @@ mod tests {
             c.r() as u32 + c.g() as u32 + c.b() as u32
         };
         let left: u32 = (10..60).map(|y| lum(20, y)).sum();
-        let right: u32 = (10..90).map(|y| (240..380).map(|x| lum(x, y)).max().unwrap_or(0)).sum();
-        assert!(right > left * 3, "beams on the right ({right}) outshine the title side ({left})");
+        let right: u32 = (10..90)
+            .map(|y| (240..380).map(|x| lum(x, y)).max().unwrap_or(0))
+            .sum();
+        assert!(
+            right > left * 3,
+            "beams on the right ({right}) outshine the title side ({left})"
+        );
     }
 
     #[test]

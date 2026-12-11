@@ -5,8 +5,8 @@
 use crate::catalog::{self, AppDef, Catalog};
 use crate::dev::{self, RepoState, Settings, Step};
 use crate::github::{self, Release};
-use crate::system::{self, Installed};
 use crate::stage;
+use crate::system::{self, Installed};
 use egui::{pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Shape, Stroke, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -428,8 +428,11 @@ impl Launcher {
             DevAction::ReleaseAll => Some(all(&release_step)),
             DevAction::InstallAll => Some(all(&install_step)),
             DevAction::Clone(id) => {
-                let others: Vec<PathBuf> =
-                    self.repos.values().filter_map(|(d, _, _)| d.clone()).collect();
+                let others: Vec<PathBuf> = self
+                    .repos
+                    .values()
+                    .filter_map(|(d, _, _)| d.clone())
+                    .collect();
                 let app = apps.iter().find(|a| a.id == id);
                 match (app, app.and_then(|a| dev::default_dir(a, &others))) {
                     (Some(app), Some(target)) => {
@@ -744,14 +747,24 @@ impl eframe::App for Launcher {
         let body = Rect::from_min_max(pos2(root.left(), hero.bottom()), root.max);
         let glow = self
             .glow
-            .get_or_insert_with(|| ctx.load_texture("tile-glow", stage::glow_image(96), egui::TextureOptions::LINEAR))
+            .get_or_insert_with(|| {
+                ctx.load_texture(
+                    "tile-glow",
+                    stage::glow_image(96),
+                    egui::TextureOptions::LINEAR,
+                )
+            })
             .id();
 
         let mut actions: Vec<(String, Action)> = Vec::new();
         let mut dev_actions: Vec<DevAction> = Vec::new();
         let mut self_go = false;
         let dev_on = self.settings.dev_mode && dev::available();
-        if dev_on && self.last_repo_scan.is_none_or(|t| t.elapsed() > Duration::from_secs(10)) {
+        if dev_on
+            && self
+                .last_repo_scan
+                .is_none_or(|t| t.elapsed() > Duration::from_secs(10))
+        {
             self.scan_repos(&ctx);
         }
         let dev_apps = if dev_on { self.dev_apps() } else { Vec::new() };
@@ -836,9 +849,13 @@ impl Launcher {
     /// The banner: stage lights on the right, title and what is going on on the left, the buttons
     /// top right. Returns whether "Check for updates" was clicked.
     fn hero(&mut self, ui: &mut egui::Ui, rect: Rect, ctx: &egui::Context) -> bool {
-        let tex = self
-            .banner
-            .get_or_insert_with(|| ctx.load_texture("stage-banner", stage::banner_image(1600, 360), egui::TextureOptions::LINEAR));
+        let tex = self.banner.get_or_insert_with(|| {
+            ctx.load_texture(
+                "stage-banner",
+                stage::banner_image(1600, 360),
+                egui::TextureOptions::LINEAR,
+            )
+        });
         // Cover the banner area, keep the right side (the lights) in view.
         let [tw, th] = tex.size().map(|v| v as f32);
         let scale = (rect.width() / tw).max(rect.height() / th);
@@ -848,8 +865,18 @@ impl Launcher {
         p.image(tex.id(), rect, uv, Color32::WHITE);
         // Darker towards the title, and fading into the window at the bottom.
         let mid = rect.left() + rect.width() * 0.62;
-        gradient(&p, Rect::from_min_max(rect.min, pos2(mid, rect.bottom())), [stage::alpha(BG, 0.92), stage::alpha(BG, 0.0)], true);
-        gradient(&p, Rect::from_min_max(pos2(rect.left(), rect.bottom() - 46.0), rect.max), [stage::alpha(BG, 0.0), BG], false);
+        gradient(
+            &p,
+            Rect::from_min_max(rect.min, pos2(mid, rect.bottom())),
+            [stage::alpha(BG, 0.92), stage::alpha(BG, 0.0)],
+            true,
+        );
+        gradient(
+            &p,
+            Rect::from_min_max(pos2(rect.left(), rect.bottom() - 46.0), rect.max),
+            [stage::alpha(BG, 0.0), BG],
+            false,
+        );
 
         let mut refresh = false;
         let inner = rect.shrink2(vec2(28.0, 20.0));
@@ -910,7 +937,12 @@ impl Launcher {
 fn gradient(p: &egui::Painter, rect: Rect, [a, b]: [Color32; 2], across: bool) {
     let mut m = egui::Mesh::default();
     let (tl, tr, br, bl) = if across { (a, b, b, a) } else { (a, a, b, b) };
-    for (pos, c) in [(rect.left_top(), tl), (rect.right_top(), tr), (rect.right_bottom(), br), (rect.left_bottom(), bl)] {
+    for (pos, c) in [
+        (rect.left_top(), tl),
+        (rect.right_top(), tr),
+        (rect.right_bottom(), br),
+        (rect.left_bottom(), bl),
+    ] {
         m.colored_vertex(pos, c);
     }
     m.add_triangle(0, 1, 2);
@@ -922,8 +954,19 @@ fn gradient(p: &egui::Painter, rect: Rect, [a, b]: [Color32; 2], across: bool) {
 fn glass_button(text: &str, on: bool) -> egui::Button<'_> {
     let label = RichText::new(text).color(if on { Color32::BLACK } else { TEXT });
     egui::Button::new(if on { label.strong() } else { label })
-        .fill(if on { AMBER } else { Color32::from_black_alpha(150) })
-        .stroke(Stroke::new(1.0, if on { AMBER } else { Color32::from_white_alpha(40) }))
+        .fill(if on {
+            AMBER
+        } else {
+            Color32::from_black_alpha(150)
+        })
+        .stroke(Stroke::new(
+            1.0,
+            if on {
+                AMBER
+            } else {
+                Color32::from_white_alpha(40)
+            },
+        ))
         .corner_radius(CornerRadius::same(16))
         .min_size(vec2(0.0, 30.0))
 }
@@ -934,7 +977,12 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
         .fill(Color32::from_black_alpha(140))
         .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
         .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin { left: 10, right: 11, top: 4, bottom: 4 })
+        .inner_margin(Margin {
+            left: 10,
+            right: 11,
+            top: 4,
+            bottom: 4,
+        })
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
@@ -947,7 +995,8 @@ fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
 /// A little lamp: a dot with a soft halo.
 fn dot(ui: &mut egui::Ui, color: Color32) {
     let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-    ui.painter().circle_filled(r.center(), 6.0, stage::alpha(color, 0.18));
+    ui.painter()
+        .circle_filled(r.center(), 6.0, stage::alpha(color, 0.18));
     ui.painter().circle_filled(r.center(), 3.5, color);
 }
 
@@ -955,13 +1004,24 @@ fn dot(ui: &mut egui::Ui, color: Color32) {
 fn section_title(ui: &mut egui::Ui, text: &str, note: Option<&str>) {
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.label(RichText::new(text).size(11.5).strong().extra_letter_spacing(2.0).color(MUTED));
+        ui.label(
+            RichText::new(text)
+                .size(11.5)
+                .strong()
+                .extra_letter_spacing(2.0)
+                .color(MUTED),
+        );
         if let Some(n) = note {
-            ui.label(RichText::new(n).small().color(Color32::from_rgb(96, 102, 116)));
+            ui.label(
+                RichText::new(n)
+                    .small()
+                    .color(Color32::from_rgb(96, 102, 116)),
+            );
         }
         let r = ui.available_rect_before_wrap();
         let y = r.center().y;
-        ui.painter().hline(r.left() + 6.0..=r.right(), y, Stroke::new(1.0, LINE));
+        ui.painter()
+            .hline(r.left() + 6.0..=r.right(), y, Stroke::new(1.0, LINE));
     });
     ui.add_space(8.0);
 }
@@ -978,19 +1038,33 @@ fn self_update_bar(ui: &mut egui::Ui, r: &Release, job: Option<Job>, error: Opti
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 dot(ui, AMBER);
-                ui.label(RichText::new(format!("Showtime Suite {} is available.", r.version)).strong());
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| match job {
-                    Some(Job::Download(d, t)) => {
-                        ui.add(egui::ProgressBar::new(if t > 0 { d as f32 / t as f32 } else { 0.0 }).desired_width(180.0));
-                    }
-                    Some(Job::Install | Job::Remove) => {
-                        ui.label("Installing…");
-                        ui.spinner();
-                    }
-                    None => {
-                        go = ui.add(primary_button("Update and restart", AMBER)).clicked();
-                    }
-                });
+                ui.label(
+                    RichText::new(format!("Showtime Suite {} is available.", r.version)).strong(),
+                );
+                ui.with_layout(
+                    egui::Layout::right_to_left(egui::Align::Center),
+                    |ui| match job {
+                        Some(Job::Download(d, t)) => {
+                            ui.add(
+                                egui::ProgressBar::new(if t > 0 {
+                                    d as f32 / t as f32
+                                } else {
+                                    0.0
+                                })
+                                .desired_width(180.0),
+                            );
+                        }
+                        Some(Job::Install | Job::Remove) => {
+                            ui.label("Installing…");
+                            ui.spinner();
+                        }
+                        None => {
+                            go = ui
+                                .add(primary_button("Update and restart", AMBER))
+                                .clicked();
+                        }
+                    },
+                );
             });
             if let Some(e) = error {
                 ui.label(RichText::new(e).color(ERROR));
@@ -1007,7 +1081,10 @@ fn primary_button(text: &str, accent: Color32) -> egui::Button<'_> {
 }
 
 fn has_update(c: &Card) -> bool {
-    match (c.installed.as_ref().and_then(|i| i.version.as_deref()), &c.latest) {
+    match (
+        c.installed.as_ref().and_then(|i| i.version.as_deref()),
+        &c.latest,
+    ) {
         (Some(v), Some(Ok(Some(r)))) => github::is_newer(&r.version, v),
         _ => false,
     }
@@ -1192,18 +1269,40 @@ fn tile(ui: &mut egui::Ui, c: &Card, glow: egui::TextureId) -> Option<Action> {
     let hovered = ui.rect_contains_pointer(r);
     let radius = CornerRadius::same(14);
     let light = if c.running || hovered { 0.30 } else { 0.20 };
-    let glow_rect = Rect::from_min_max(r.min + vec2(1.0, 1.0), pos2(r.right() - 1.0, r.top() + r.height().min(260.0)));
+    let glow_rect = Rect::from_min_max(
+        r.min + vec2(1.0, 1.0),
+        pos2(r.right() - 1.0, r.top() + r.height().min(260.0)),
+    );
     ui.painter().set(
         bg,
         Shape::Vec(vec![
             Shape::rect_filled(r, radius, CARD),
-            Shape::image(glow, glow_rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), stage::alpha(accent, light)),
+            Shape::image(
+                glow,
+                glow_rect,
+                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
+                stage::alpha(accent, light),
+            ),
             // The lamp: a strip of light along the top edge.
-            Shape::rect_filled(Rect::from_min_max(pos2(r.left() + 22.0, r.top()), pos2(r.right() - 22.0, r.top() + 3.0)), CornerRadius::same(2), accent),
+            Shape::rect_filled(
+                Rect::from_min_max(
+                    pos2(r.left() + 22.0, r.top()),
+                    pos2(r.right() - 22.0, r.top() + 3.0),
+                ),
+                CornerRadius::same(2),
+                accent,
+            ),
             Shape::rect_stroke(
                 r,
                 radius,
-                Stroke::new(1.0, if hovered { stage::alpha(accent, 0.55) } else { LINE }),
+                Stroke::new(
+                    1.0,
+                    if hovered {
+                        stage::alpha(accent, 0.55)
+                    } else {
+                        LINE
+                    },
+                ),
                 egui::StrokeKind::Inside,
             ),
         ]),

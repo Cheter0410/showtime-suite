@@ -39,7 +39,7 @@ impl Settings {
             let _ = std::fs::create_dir_all(d);
         }
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = std::fs::write(f, t);
+            let _ = crate::paths::write_replacing(&f, t.as_bytes());
         }
     }
 }

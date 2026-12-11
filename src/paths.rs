@@ -1,6 +1,17 @@
 //! Folders Showtime Suite uses.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Replace `path` with `data` in one step (a temporary file renamed over it),
+/// so a crash never leaves a cut-off file behind.
+pub fn write_replacing(path: &Path, data: &[u8]) -> std::io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    let r = std::fs::write(&tmp, data).and_then(|()| std::fs::rename(&tmp, path));
+    if r.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    r
+}
 
 /// Settings and the cached catalog.
 pub fn config_dir() -> Option<PathBuf> {

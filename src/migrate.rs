@@ -105,28 +105,36 @@ fn linux() {
 /// mark becomes the new one.
 #[cfg(any(target_os = "linux", test))]
 fn fix_menu(menu: &Path, old: &Path, new: &Path) {
-    let Ok(entries) = std::fs::read_dir(menu) else { return };
+    let Ok(entries) = std::fs::read_dir(menu) else {
+        return;
+    };
     let (o, n) = (old.to_string_lossy(), new.to_string_lossy());
     for e in entries.flatten() {
         let p = e.path();
-        let Ok(text) = std::fs::read_to_string(&p) else { continue };
+        let Ok(text) = std::fs::read_to_string(&p) else {
+            continue;
+        };
         if !text.lines().any(|l| l == "X-Stagehand=1") {
             continue;
         }
         let fixed = text
             .replace(&format!("{o}/"), &format!("{n}/"))
             .replace("X-Stagehand=1", "X-Showtime-Suite=1");
-        let _ = std::fs::write(&p, fixed);
+        let _ = crate::paths::write_replacing(&p, fixed.as_bytes());
     }
 }
 
 /// Links in `bin` that point into `old` point into `new`.
 #[cfg(all(unix, any(target_os = "linux", test)))]
 fn fix_links(bin: &Path, old: &Path, new: &Path) {
-    let Ok(entries) = std::fs::read_dir(bin) else { return };
+    let Ok(entries) = std::fs::read_dir(bin) else {
+        return;
+    };
     for e in entries.flatten() {
         let p = e.path();
-        let Ok(target) = std::fs::read_link(&p) else { continue };
+        let Ok(target) = std::fs::read_link(&p) else {
+            continue;
+        };
         if let Ok(rest) = target.strip_prefix(old) {
             let _ = std::fs::remove_file(&p);
             let _ = std::os::unix::fs::symlink(new.join(rest), &p);
@@ -176,7 +184,10 @@ mod tests {
         std::fs::write(old.join("settings.json"), "old").unwrap();
         move_dir(&old, &new);
         assert!(new.join("beamweave").is_dir());
-        assert_eq!(std::fs::read_to_string(new.join("settings.json")).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(new.join("settings.json")).unwrap(),
+            "{}"
+        );
         assert!(old.join("settings.json").exists(), "kept, not overwritten");
         let _ = std::fs::remove_dir_all(&d);
     }
@@ -207,8 +218,14 @@ mod tests {
             std::fs::read_to_string(menu.join("other.desktop")).unwrap(),
             "[Desktop Entry]\nName=Other\n"
         );
-        assert_eq!(std::fs::read_link(bin.join("lantern")).unwrap(), new.join("lantern/lantern"));
-        assert_eq!(std::fs::read_link(bin.join("other")).unwrap(), Path::new("/usr/bin/true"));
+        assert_eq!(
+            std::fs::read_link(bin.join("lantern")).unwrap(),
+            new.join("lantern/lantern")
+        );
+        assert_eq!(
+            std::fs::read_link(bin.join("other")).unwrap(),
+            Path::new("/usr/bin/true")
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
 }

@@ -471,15 +471,21 @@ fn folder_icon(dir: &Path) {
 /// Sets `assets/macos/folder.png` as the Finder icon of `dir` (through AppKit, with osascript).
 #[cfg(target_os = "macos")]
 fn set_folder_icon(dir: &Path) -> bool {
-    let png = std::env::temp_dir().join(format!("showtime-suite-folder-{}.png", std::process::id()));
+    let png =
+        std::env::temp_dir().join(format!("showtime-suite-folder-{}.png", std::process::id()));
     if std::fs::write(&png, include_bytes!("../assets/macos/folder.png")).is_err() {
         return false;
     }
     let script = "ObjC.import('AppKit'); function run(a) { \
         var img = $.NSImage.alloc.initWithContentsOfFile(a[0]); \
         return $.NSWorkspace.sharedWorkspace.setIconForFileOptions(img, a[1], 0) ? 'ok' : 'no'; }";
-    let ok = output(Command::new("osascript").args(["-l", "JavaScript", "-e", script]).arg(&png).arg(dir))
-        .is_some_and(|o| o == "ok");
+    let ok = output(
+        Command::new("osascript")
+            .args(["-l", "JavaScript", "-e", script])
+            .arg(&png)
+            .arg(dir),
+    )
+    .is_some_and(|o| o == "ok");
     let _ = std::fs::remove_file(&png);
     ok
 }
@@ -718,7 +724,9 @@ pub fn uninstall(app: &AppDef, inst: &Installed) -> Result<(), String> {
         // Menu entry and command, only where Showtime Suite made them.
         if let Some(data) = dirs::data_dir() {
             let desktop = data.join("applications").join(format!("{}.desktop", l.bin));
-            if std::fs::read_to_string(&desktop).is_ok_and(|t| t.lines().any(|l| is_mark(l) && l.ends_with("=1"))) {
+            if std::fs::read_to_string(&desktop)
+                .is_ok_and(|t| t.lines().any(|l| is_mark(l) && l.ends_with("=1")))
+            {
                 let _ = std::fs::remove_file(&desktop);
             }
         }
@@ -748,10 +756,12 @@ mod tests {
         std::fs::create_dir_all(&d).unwrap();
         super::folder_icon(&d);
         assert!(d.join("Icon\r").exists(), "no folder icon set");
-        assert_eq!(std::fs::read_to_string(d.join(".showtime-suite-look")).unwrap(), super::FOLDER_ICON_LOOK);
+        assert_eq!(
+            std::fs::read_to_string(d.join(".showtime-suite-look")).unwrap(),
+            super::FOLDER_ICON_LOOK
+        );
         let _ = std::fs::remove_dir_all(&d);
     }
-
 
     use super::*;
 

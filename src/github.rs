@@ -198,6 +198,10 @@ pub fn download(a: &Asset, dir: &Path, progress: &dyn Fn(u64, u64)) -> Result<Pa
     }
     file.flush().map_err(|e| e.to_string())?;
     drop(file);
+    if total > 0 && done != total {
+        let _ = std::fs::remove_file(&part);
+        return Err("The download is incomplete. Try again.".into());
+    }
     if let Some(want) = &a.sha256 {
         let got: String = hasher
             .finalize()
