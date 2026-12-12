@@ -23,8 +23,19 @@ else
   [ -n "$key" ] && mkdir -p target/.tested && touch "target/.tested/$key"
 fi
 
-ui_run "Linux-Programm" cargo build --release --locked
-BIN=target/release/showtime-suite
+# Linux: built against an old glibc (cargo-zigbuild), so the program also runs on
+# distributions older than this Arch PC (e.g. Ubuntu LTS). A plain cargo build links
+# against the newest glibc here, and the result refuses to start anywhere older.
+GLIBC_MIN=${GLIBC_MIN:-2.31}
+ui_run "Linux-Programm (glibc $GLIBC_MIN)" cargo zigbuild --release --locked --target "x86_64-unknown-linux-gnu.$GLIBC_MIN"
+BIN=target/x86_64-unknown-linux-gnu/release/showtime-suite
+glibc_check() {
+  local newest
+  newest=$(objdump -T "$BIN" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -V | tail -n 1)
+  [ "$(printf '%s\n%s\n' "$newest" "$GLIBC_MIN" | sort -V | tail -n 1)" = "$GLIBC_MIN" ] ||
+    { echo "needs glibc $newest, allowed is $GLIBC_MIN"; return 1; }
+}
+ui_run "Linux-Programm läuft ab glibc $GLIBC_MIN" glibc_check
 KEY="$V-$(ui_fingerprint "$BIN")"
 NAME="showtime-suite-$V-linux-x86_64"
 TAR="dist/$NAME.tar.gz"

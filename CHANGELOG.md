@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.0.4
+
+- The Linux download runs on older distributions again (e.g. Ubuntu 26.04 LTS): it is built against glibc 2.31
+  with cargo-zigbuild instead of the newest glibc of the build PC. 1.0.2 and 1.0.3 needed glibc 2.44 and did not
+  start there. `release.sh` sets up zig and cargo-zigbuild on first use.
+
 ## 1.0.3
 
 - Settings, the catalog cache and fixed menu entries are replaced in one step, so a crash never leaves a cut-off file.
