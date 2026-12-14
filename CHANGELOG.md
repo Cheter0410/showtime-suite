@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.1.1
+
+- `ui_kit.rs` (the shared original for all suite apps): the frame counter check is written so that
+  Lantern's older minimum Rust version and Beamweave's stricter lints both accept it. No visible change.
+
 ## 1.1.0
 
 - Calmer, more precise window, built on the suite's new design tokens and components (`src/ui_kit.rs`, the
