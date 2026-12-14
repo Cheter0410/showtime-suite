@@ -7,7 +7,7 @@ use crate::dev::{self, RepoState, Settings, Step};
 use crate::github::{self, Release};
 use crate::stage;
 use crate::system::{self, Installed};
-use egui::{pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Shape, Stroke, Vec2};
+use egui::{pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Shape, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -16,16 +16,21 @@ use std::time::{Duration, Instant};
 /// A source checkout, its git state, and why git failed there (if it did).
 type RepoEntry = (Option<PathBuf>, Option<RepoState>, Option<String>);
 
-const BG: Color32 = Color32::from_rgb(9, 10, 14);
-const CARD: Color32 = Color32::from_rgb(20, 22, 29);
-const LINE: Color32 = Color32::from_rgb(38, 42, 52);
-/// The amber of a warm stage light: the suite's own accent.
+use crate::ui_kit::{self, c, sp, ts, Brand, Status};
+
+/// The amber of a warm stage light: the suite's own colour.
 const AMBER: Color32 = Color32::from_rgb(255, 196, 92);
-const TEXT: Color32 = Color32::from_rgb(232, 235, 239);
-const MUTED: Color32 = Color32::from_rgb(140, 146, 160);
-const WARN: Color32 = Color32::from_rgb(245, 158, 11);
-const ERROR: Color32 = Color32::from_rgb(239, 68, 68);
-const OK: Color32 = Color32::from_rgb(34, 197, 94);
+const BRAND: Brand = Brand {
+    color: AMBER,
+    on: c::INK,
+};
+/// Status colours by their meaning here (tokens of the suite).
+const MUTED: Color32 = c::TEXT2;
+const WARN: Color32 = c::WARN;
+const ERROR: Color32 = c::ERROR;
+const OK: Color32 = c::OK;
+/// The window's smallest size.
+pub const MIN_SIZE: [f32; 2] = [520.0, 420.0];
 
 #[cfg(test)]
 #[path = "ui_tests.rs"]
@@ -91,9 +96,10 @@ pub struct Launcher {
     /// App id whose checkout is asked to be deleted / being deleted.
     delete_ask: Option<String>,
     deleting: Option<String>,
-    /// The stage banner and the tile glow (made on first use).
+    /// The stage banner (made on first use).
     banner: Option<egui::TextureHandle>,
-    glow: Option<egui::TextureHandle>,
+    /// Size and place of the window.
+    pub window: ui_kit::window::Keeper,
 }
 
 /// What the developer section asks for.
@@ -113,8 +119,9 @@ enum DevAction {
 }
 
 impl Launcher {
-    pub fn new(ctx: &egui::Context) -> Self {
+    pub fn new(ctx: &egui::Context, window: ui_kit::window::Keeper) -> Self {
         let mut l = Self::offline(ctx, Settings::load(), Catalog::load());
+        l.window = window;
         l.refresh(ctx);
         // The live catalog (new apps without a new Showtime Suite).
         let (tx, c) = (l.tx.clone(), ctx.clone());
@@ -140,7 +147,7 @@ impl Launcher {
 
     /// The window without looking anything up yet (tests show it with made-up states).
     fn offline(ctx: &egui::Context, settings: Settings, catalog: Catalog) -> Self {
-        style(ctx);
+        ui_kit::apply(ctx, BRAND);
         let (tx, rx) = channel();
         let mut l = Self {
             cards: Vec::new(),
@@ -159,7 +166,7 @@ impl Launcher {
             delete_ask: None,
             deleting: None,
             banner: None,
-            glow: None,
+            window: ui_kit::window::Keeper::default(),
         };
         l.set_catalog(catalog, ctx);
         l
@@ -683,21 +690,6 @@ fn texture(ctx: &egui::Context, id: &str, bytes: &[u8]) -> Option<egui::TextureH
     Some(ctx.load_texture(format!("app-{id}"), color, egui::TextureOptions::LINEAR))
 }
 
-fn style(ctx: &egui::Context) {
-    let mut v = egui::Visuals::dark();
-    v.panel_fill = BG;
-    v.window_fill = CARD;
-    v.override_text_color = Some(TEXT);
-    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(36, 41, 50);
-    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(48, 54, 65);
-    v.widgets.active.weak_bg_fill = Color32::from_rgb(58, 65, 78);
-    ctx.set_visuals(v);
-    let mut s = (*ctx.global_style()).clone();
-    s.spacing.button_padding = Vec2::new(14.0, 7.0);
-    s.spacing.item_spacing = Vec2::new(10.0, 8.0);
-    ctx.set_global_style(s);
-}
-
 fn os_name() -> &'static str {
     if cfg!(target_os = "macos") {
         "macOS"
@@ -734,9 +726,10 @@ impl eframe::App for Launcher {
             self.detect(&ctx);
         }
         ctx.request_repaint_after(Duration::from_secs(2));
+        self.window.track(&ctx);
 
         let root = ui.max_rect();
-        ui.painter().rect_filled(root, 0.0, BG);
+        ui.painter().rect_filled(root, 0.0, c::BG0);
         // The stage: a lit banner across the top, the title on its dark side.
         let hero_h = (root.height() * 0.30).clamp(150.0, 220.0);
         let hero = Rect::from_min_size(root.min, vec2(root.width(), hero_h));
@@ -745,17 +738,6 @@ impl eframe::App for Launcher {
             self.refresh(&ctx);
         }
         let body = Rect::from_min_max(pos2(root.left(), hero.bottom()), root.max);
-        let glow = self
-            .glow
-            .get_or_insert_with(|| {
-                ctx.load_texture(
-                    "tile-glow",
-                    stage::glow_image(96),
-                    egui::TextureOptions::LINEAR,
-                )
-            })
-            .id();
-
         let mut actions: Vec<(String, Action)> = Vec::new();
         let mut dev_actions: Vec<DevAction> = Vec::new();
         let mut self_go = false;
@@ -774,40 +756,53 @@ impl eframe::App for Launcher {
                     // A newer Showtime Suite.
                     if let Some(r) = self.self_update.clone() {
                         self_go = self_update_bar(ui, &r, self.self_job, self.self_error.as_deref());
-                        ui.add_space(14.0);
+                        ui.add_space(sp::M);
                     }
-                    section_title(ui, "SHOW TOOLS", None);
-                    let gap = 16.0;
+                    ui_kit::section(ui, "Show tools");
+                    ui.add_space(sp::S);
+                    // As many columns as fit, every tile at least 300 points wide.
+                    let gap = sp::L;
                     let avail = ui.available_width();
-                    let cols = (((avail + gap) / (290.0 + gap)).floor() as usize).clamp(1, 3);
+                    let cols = (((avail + gap) / (300.0 + gap)).floor() as usize).clamp(1, 4);
                     let w = ((avail - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-                    for row in self.cards.chunks(cols) {
+                    for (n, row) in self.cards.chunks(cols).enumerate() {
+                        // Every tile of a row as high as the highest one was last frame.
+                        let id = egui::Id::unique("tile-row-height").with((n, cols));
+                        let height = ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(0.0);
+                        let mut highest: f32 = 0.0;
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = gap;
                             for c in row {
                                 ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.set_width(w);
-                                    if let Some(a) = tile(ui, c, glow) {
+                                    let (a, h) = tile(ui, c, if c.notes_open { 0.0 } else { height });
+                                    // Open release notes make only their own tile longer.
+                                    if !c.notes_open {
+                                        highest = highest.max(h);
+                                    }
+                                    if let Some(a) = a {
                                         actions.push((c.def.id.clone(), a));
                                     }
                                 });
                             }
                         });
+                        if (highest - height).abs() > 0.5 {
+                            ui.ctx().data_mut(|d| d.insert_temp(id, highest));
+                            ui.ctx().request_repaint();
+                        }
                         ui.add_space(gap);
                     }
                     if dev_on {
-                        ui.add_space(8.0);
-                        section_title(ui, "BACKSTAGE", Some("Developer: runs the projects' own scripts in a terminal"));
+                        ui.add_space(sp::S);
+                        ui_kit::section(ui, "Developer");
+                        ui.label(ui_kit::hint("Runs the projects' own scripts in a terminal."));
+                        ui.add_space(sp::S);
                         let del = DeleteState { ask: self.delete_ask.as_deref(), busy: self.deleting.as_deref() };
                         dev_section(ui, &dev_apps, &self.repos, &mut self.path_edit, del, &self.dev_message, &mut dev_actions);
-                        ui.add_space(10.0);
+                        ui.add_space(sp::M);
                     }
-                    ui.add_space(6.0);
-                    ui.label(
-                        RichText::new("Apps are installed from their GitHub releases. A running app is never replaced.")
-                            .small()
-                            .color(MUTED),
-                    );
+                    ui.add_space(sp::XS);
+                    ui.label(ui_kit::hint("Apps are installed from their GitHub releases. A running app is never replaced."));
                 });
             });
         });
@@ -842,6 +837,11 @@ impl eframe::App for Launcher {
                 Action::Remove => self.start_remove(&id, &ctx),
             }
         }
+        ui_kit::focus_ring(&ctx);
+    }
+
+    fn on_exit(&mut self) {
+        self.window.write(true);
     }
 }
 
@@ -868,13 +868,13 @@ impl Launcher {
         gradient(
             &p,
             Rect::from_min_max(rect.min, pos2(mid, rect.bottom())),
-            [stage::alpha(BG, 0.92), stage::alpha(BG, 0.0)],
+            [stage::alpha(c::BG0, 0.92), stage::alpha(c::BG0, 0.0)],
             true,
         );
         gradient(
             &p,
             Rect::from_min_max(pos2(rect.left(), rect.bottom() - 46.0), rect.max),
-            [stage::alpha(BG, 0.0), BG],
+            [stage::alpha(c::BG0, 0.0), c::BG0],
             false,
         );
 
@@ -882,15 +882,14 @@ impl Launcher {
         let inner = rect.shrink2(vec2(28.0, 20.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
             ui.horizontal(|ui| {
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                    ui.label(RichText::new(format!("v{}", env!("CARGO_PKG_VERSION"))).small().color(MUTED));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     refresh = ui
-                        .add(glass_button("Check for updates", false))
+                        .add(ui_kit::secondary("Check for updates"))
                         .on_hover_text("Look for new versions of every app")
                         .clicked();
                     if dev::available()
                         && ui
-                            .add(glass_button("Developer", self.settings.dev_mode))
+                            .add(ui_kit::secondary("Developer").selected(self.settings.dev_mode))
                             .on_hover_text("Release apps and install them from source")
                             .clicked()
                     {
@@ -900,32 +899,59 @@ impl Launcher {
                 });
             });
             // Title and the board at the bottom of the banner.
-            ui.add_space((ui.available_height() - 92.0).max(0.0));
+            ui.add_space((ui.available_height() - 80.0).max(0.0));
             ui.horizontal(|ui| {
                 if let Some(t) = texture_logo(ctx) {
-                    ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(52.0)));
+                    ui.add(egui::Image::new(&t).fit_to_exact_size(Vec2::splat(40.0)));
                 }
-                ui.add_space(4.0);
+                ui.add_space(sp::XS);
                 ui.vertical(|ui| {
                     ui.spacing_mut().item_spacing.y = 2.0;
-                    ui.label(RichText::new("Showtime Suite").size(30.0).strong().color(TEXT));
-                    ui.label(RichText::new("The show tools for stage and events – installed, up to date and ready.").color(MUTED));
+                    ui.label(
+                        RichText::new("Showtime Suite")
+                            .size(ts::HEADING)
+                            .color(c::TEXT_STRONG),
+                    );
+                    ui_kit::line(
+                        ui,
+                        ui_kit::meta(format!(
+                            "Installs, updates and starts the show tools · Version {}",
+                            env!("CARGO_PKG_VERSION")
+                        )),
+                    );
                 });
             });
-            ui.add_space(10.0);
+            ui.add_space(sp::S);
             // What is going on, like the board at front of house.
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 8.0;
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = sp::L;
                 let installed = self.cards.iter().filter(|c| c.installed.is_some()).count();
                 let running = self.cards.iter().filter(|c| c.running).count();
                 let updates = self.cards.iter().filter(|c| has_update(c)).count();
-                chip(ui, &format!("{} tools", self.cards.len()), MUTED);
-                chip(ui, &format!("{installed} installed"), if installed > 0 { OK } else { MUTED });
+                ui.label(ui_kit::meta(format!("{} tools", self.cards.len())));
+                ui_kit::status(
+                    ui,
+                    if installed > 0 {
+                        Status::Ok
+                    } else {
+                        Status::Off
+                    },
+                    &format!("{installed} installed"),
+                    ts::META,
+                );
                 if running > 0 {
-                    chip(ui, &format!("{running} running"), ERROR);
+                    ui_kit::status(ui, Status::Active, &format!("{running} running"), ts::META);
                 }
                 if updates > 0 {
-                    chip(ui, &format!("{updates} update{} ready", if updates == 1 { "" } else { "s" }), AMBER);
+                    ui_kit::status(
+                        ui,
+                        Status::Warn,
+                        &format!(
+                            "{updates} update{} ready",
+                            if updates == 1 { "" } else { "s" }
+                        ),
+                        ts::META,
+                    );
                 }
             });
         });
@@ -950,134 +976,59 @@ fn gradient(p: &egui::Painter, rect: Rect, [a, b]: [Color32; 2], across: bool) {
     p.add(Shape::mesh(m));
 }
 
-/// A button that sits on the banner: dark glass, amber when switched on.
-fn glass_button(text: &str, on: bool) -> egui::Button<'_> {
-    let label = RichText::new(text).color(if on { Color32::BLACK } else { TEXT });
-    egui::Button::new(if on { label.strong() } else { label })
-        .fill(if on {
-            AMBER
-        } else {
-            Color32::from_black_alpha(150)
-        })
-        .stroke(Stroke::new(
-            1.0,
-            if on {
-                AMBER
-            } else {
-                Color32::from_white_alpha(40)
-            },
-        ))
-        .corner_radius(CornerRadius::same(16))
-        .min_size(vec2(0.0, 30.0))
-}
-
-/// A small label with a coloured dot, on dark glass.
-fn chip(ui: &mut egui::Ui, text: &str, color: Color32) {
-    Frame::new()
-        .fill(Color32::from_black_alpha(140))
-        .stroke(Stroke::new(1.0, Color32::from_white_alpha(28)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin {
-            left: 10,
-            right: 11,
-            top: 4,
-            bottom: 4,
-        })
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                dot(ui, color);
-                ui.label(RichText::new(text).size(12.5).color(TEXT));
-            });
-        });
-}
-
-/// A little lamp: a dot with a soft halo.
-fn dot(ui: &mut egui::Ui, color: Color32) {
-    let (r, _) = ui.allocate_exact_size(vec2(8.0, 8.0), egui::Sense::hover());
-    ui.painter()
-        .circle_filled(r.center(), 6.0, stage::alpha(color, 0.18));
-    ui.painter().circle_filled(r.center(), 3.5, color);
-}
-
-/// A small spaced heading with a hairline after it.
-fn section_title(ui: &mut egui::Ui, text: &str, note: Option<&str>) {
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(text)
-                .size(11.5)
-                .strong()
-                .extra_letter_spacing(2.0)
-                .color(MUTED),
-        );
-        if let Some(n) = note {
-            ui.label(
-                RichText::new(n)
-                    .small()
-                    .color(Color32::from_rgb(96, 102, 116)),
-            );
-        }
-        let r = ui.available_rect_before_wrap();
-        let y = r.center().y;
-        ui.painter()
-            .hline(r.left() + 6.0..=r.right(), y, Stroke::new(1.0, LINE));
-    });
-    ui.add_space(8.0);
-}
-
 /// "Showtime Suite x is available" with its button or progress. Returns whether to update now.
 fn self_update_bar(ui: &mut egui::Ui, r: &Release, job: Option<Job>, error: Option<&str>) -> bool {
     let mut go = false;
-    Frame::new()
-        .fill(Color32::from_rgb(38, 30, 14))
-        .stroke(Stroke::new(1.0, stage::alpha(AMBER, 0.6)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(16, 12))
-        .show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.horizontal(|ui| {
-                dot(ui, AMBER);
-                ui.label(
-                    RichText::new(format!("Showtime Suite {} is available.", r.version)).strong(),
-                );
-                ui.with_layout(
-                    egui::Layout::right_to_left(egui::Align::Center),
-                    |ui| match job {
-                        Some(Job::Download(d, t)) => {
-                            ui.add(
-                                egui::ProgressBar::new(if t > 0 {
-                                    d as f32 / t as f32
-                                } else {
-                                    0.0
-                                })
+    ui_kit::banner(c::WARN).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui_kit::status(
+                ui,
+                Status::Warn,
+                &format!("Showtime Suite {} is available", r.version),
+                ts::BODY,
+            );
+            ui.with_layout(
+                egui::Layout::right_to_left(egui::Align::Center),
+                |ui| match job {
+                    Some(Job::Download(d, t)) => {
+                        ui.add(
+                            egui::ProgressBar::new(if t > 0 { d as f32 / t as f32 } else { 0.0 })
                                 .desired_width(180.0),
-                            );
-                        }
-                        Some(Job::Install | Job::Remove) => {
-                            ui.label("Installing…");
-                            ui.spinner();
-                        }
-                        None => {
-                            go = ui
-                                .add(primary_button("Update and restart", AMBER))
-                                .clicked();
-                        }
-                    },
-                );
-            });
-            if let Some(e) = error {
-                ui.label(RichText::new(e).color(ERROR));
-            }
+                        );
+                    }
+                    Some(Job::Install | Job::Remove) => {
+                        ui.label("Installing…");
+                        ui.spinner();
+                    }
+                    None => {
+                        go = ui
+                            .add(
+                                ui_kit::primary("Update and restart", BRAND)
+                                    .min_size(vec2(0.0, ui_kit::BUTTON_H)),
+                            )
+                            .clicked();
+                    }
+                },
+            );
         });
+        if let Some(e) = error {
+            ui.label(RichText::new(e).color(c::ERROR));
+        }
+    });
     go
 }
 
+/// The main button of a tile, in the app's colour.
 fn primary_button(text: &str, accent: Color32) -> egui::Button<'_> {
-    egui::Button::new(RichText::new(text).strong().color(Color32::BLACK))
-        .fill(accent)
-        .corner_radius(CornerRadius::same(8))
-        .min_size(vec2(112.0, 34.0))
+    ui_kit::primary(
+        text,
+        Brand {
+            color: accent,
+            on: c::INK,
+        },
+    )
+    .min_size(vec2(104.0, ui_kit::BUTTON_H))
 }
 
 fn has_update(c: &Card) -> bool {
@@ -1100,79 +1051,71 @@ fn texture_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
     Some(t)
 }
 
-/// One app as a tile: lit from above in its colour, icon and name, what it does, its state, and
-/// what can be done. Returns what the user asked for.
-fn tile(ui: &mut egui::Ui, c: &Card, glow: egui::TextureId) -> Option<Action> {
-    let accent = catalog::parse_color(&c.def.color)
+/// One app as a tile: icon and name with its state, what it does, the version line and what can be
+/// done. Flat, with the app's colour as a line on the left. Returns what the user asked for.
+fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32) {
+    use ui_kit::c as k;
+    let accent = catalog::parse_color(&card.def.color)
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
-        .unwrap_or(OK);
-    let supported = system::supported(&c.def);
-    let release = match &c.latest {
+        .unwrap_or(k::OK);
+    let supported = system::supported(&card.def);
+    let release = match &card.latest {
         Some(Ok(Some(r))) => Some(r),
         _ => None,
     };
-    let asset = release.and_then(|r| system::pick_asset(&c.def, r));
-    let installed_version = c.installed.as_ref().and_then(|i| i.version.clone());
-    let update = has_update(c);
+    let asset = release.and_then(|r| system::pick_asset(&card.def, r));
+    let installed_version = card.installed.as_ref().and_then(|i| i.version.clone());
+    let update = has_update(card);
     let mut action = None;
-    // The background goes under the content once its size is known.
-    let bg = ui.painter().add(Shape::Noop);
-    let inner = Frame::new().inner_margin(Margin { left: 18, right: 18, top: 20, bottom: 16 }).show(ui, |ui| {
+    let inner = ui_kit::card().inner_margin(Margin { left: 19, right: 16, top: 16, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
-        ui.set_min_height(214.0);
+        // `row_height` is the outer height; the frame adds its margins and line.
+        ui.set_min_height((row_height - 30.0).max(180.0));
         ui.horizontal(|ui| {
-            match &c.icon {
+            match &card.icon {
                 Some(t) => {
-                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(56.0)));
+                    ui.add(egui::Image::new(t).fit_to_exact_size(Vec2::splat(44.0)));
                 }
                 None => {
-                    let (r, _) = ui.allocate_exact_size(Vec2::splat(56.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 14.0, accent);
+                    let (r, _) = ui.allocate_exact_size(Vec2::splat(44.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::same(ui_kit::r::M), accent);
                 }
             }
-            ui.add_space(4.0);
+            ui.add_space(sp::XS);
             ui.vertical(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new(&c.def.name).size(20.0).strong().color(TEXT));
-                if c.running {
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        dot(ui, ERROR);
-                        ui.label(RichText::new("RUNNING").size(11.0).strong().extra_letter_spacing(1.5).color(ERROR));
-                    });
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui_kit::line(ui, RichText::new(&card.def.name).size(ts::TITLE).color(k::TEXT_STRONG));
+                let (st, word) = if card.running {
+                    (Status::Active, "Running")
                 } else {
-                    let (text, color) = match (&c.installed, update) {
-                        (Some(_), true) => ("UPDATE READY", AMBER),
-                        (Some(_), false) => ("INSTALLED", accent),
-                        (None, _) => ("NOT INSTALLED", MUTED),
-                    };
-                    ui.label(RichText::new(text).size(11.0).strong().extra_letter_spacing(1.5).color(color));
-                }
+                    match (&card.installed, update) {
+                        (Some(_), true) => (Status::Warn, "Update ready"),
+                        (Some(_), false) => (Status::Ok, "Installed"),
+                        (None, _) => (Status::Off, "Not installed"),
+                    }
+                };
+                ui_kit::status(ui, st, word, ts::META);
             });
         });
-        ui.add_space(10.0);
+        ui.add_space(sp::S);
         // The tagline gets the same room on every tile, so the buttons line up.
-        ui.allocate_ui_with_layout(vec2(ui.available_width(), 54.0), egui::Layout::top_down(egui::Align::Min), |ui| {
-            ui.set_min_height(54.0);
-            if !c.def.tagline.is_empty() {
-                ui.add(egui::Label::new(RichText::new(&c.def.tagline).color(MUTED)).wrap());
+        ui.allocate_ui_with_layout(vec2(ui.available_width(), 52.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+            ui.set_min_height(52.0);
+            if !card.def.tagline.is_empty() {
+                ui.add(egui::Label::new(RichText::new(&card.def.tagline).color(k::TEXT2)).wrap());
             }
         });
-        let (status, color) = status_line(c, supported, release, update, &installed_version);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 7.0;
-            dot(ui, color);
-            ui.add(egui::Label::new(RichText::new(status).size(12.5).color(color)).truncate());
-        });
-        ui.add_space(12.0);
-        ui.horizontal(|ui| match c.job {
+        let (status, color) = status_line(card, supported, release, update, &installed_version);
+        ui_kit::line(ui, RichText::new(status).size(ts::META).color(color));
+        ui.add_space(sp::S);
+        ui.horizontal(|ui| match card.job {
             Some(Job::Download(d, t)) => {
                 let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
                 ui.add(
                     egui::ProgressBar::new(f)
                         .desired_width(ui.available_width())
                         .fill(accent)
-                        .text(RichText::new(format!("{} / {}", fmt_mb(d), fmt_mb(t))).color(Color32::BLACK)),
+                        .text(RichText::new(format!("{} / {}", fmt_mb(d), fmt_mb(t))).color(k::INK)),
                 );
             }
             Some(Job::Install) => {
@@ -1183,24 +1126,24 @@ fn tile(ui: &mut egui::Ui, c: &Card, glow: egui::TextureId) -> Option<Action> {
                 ui.spinner();
                 ui.label("Removing…");
             }
-            None if c.confirm_remove => {
-                if ui.add(egui::Button::new(RichText::new("Remove").strong().color(Color32::WHITE)).fill(ERROR).min_size(vec2(96.0, 34.0))).clicked() {
+            None if card.confirm_remove => {
+                if ui.add(ui_kit::danger("Remove").min_size(vec2(96.0, ui_kit::BUTTON_H))).clicked() {
                     action = Some(Action::Remove);
                 }
-                if ui.add(egui::Button::new("Cancel").min_size(vec2(0.0, 34.0))).clicked() {
+                if ui.add(ui_kit::secondary("Cancel").min_size(vec2(0.0, ui_kit::BUTTON_H))).clicked() {
                     action = Some(Action::AskRemove(false));
                 }
             }
             None => {
-                if c.installed.is_some() {
+                if card.installed.is_some() {
                     if update && asset.is_some() {
                         let b = ui
-                            .add_enabled(!c.running, primary_button(&format!("Update to {}", release.map_or("", |r| r.version.as_str())), AMBER))
-                            .on_disabled_hover_text(format!("Quit {} first - it is running.", c.def.name));
+                            .add_enabled(!card.running, primary_button(&format!("Update to {}", release.map_or("", |r| r.version.as_str())), accent))
+                            .on_disabled_hover_text(format!("Quit {} first - it is running.", card.def.name));
                         if b.clicked() {
                             action = Some(Action::Install);
                         }
-                        if ui.add(egui::Button::new("Open").min_size(vec2(0.0, 34.0))).clicked() {
+                        if ui.add(ui_kit::secondary("Open").min_size(vec2(0.0, ui_kit::BUTTON_H))).clicked() {
                             action = Some(Action::Open);
                         }
                     } else if ui.add(primary_button("Open", accent)).clicked() {
@@ -1211,25 +1154,24 @@ fn tile(ui: &mut egui::Ui, c: &Card, glow: egui::TextureId) -> Option<Action> {
                 }
             }
         });
-        if c.job.is_none() && !c.confirm_remove {
-            ui.add_space(6.0);
+        if card.job.is_none() && !card.confirm_remove {
+            ui.add_space(sp::XS);
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding = vec2(0.0, 2.0);
-                ui.spacing_mut().item_spacing.x = 18.0;
-                if release.is_some_and(|r| !r.notes.is_empty())
-                    && ui
-                        .add(egui::Button::new(RichText::new("What's new").small().color(if c.notes_open { accent } else { MUTED })).frame(false))
-                        .clicked()
-                {
-                    action = Some(Action::Notes);
+                ui.spacing_mut().item_spacing.x = sp::L;
+                if release.is_some_and(|r| !r.notes.is_empty()) {
+                    let b = egui::Button::new(RichText::new("What's new").size(ts::META).color(if card.notes_open { k::TEXT_STRONG } else { k::TEXT2 })).frame(false);
+                    if ui.add(b).clicked() {
+                        action = Some(Action::Notes);
+                    }
                 }
-                if let Some(inst) = &c.installed {
-                    let removable = system::removable(&c.def, inst);
+                if let Some(inst) = &card.installed {
+                    let removable = system::removable(&card.def, inst);
                     let b = ui
-                        .add_enabled(removable && !c.running, egui::Button::new(RichText::new("Remove…").small().color(MUTED)).frame(false))
+                        .add_enabled(removable && !card.running, ui_kit::ghost("Remove…"))
                         .on_hover_text("Uninstall it from this computer")
-                        .on_disabled_hover_text(if c.running {
-                            format!("Quit {} first - it is running.", c.def.name)
+                        .on_disabled_hover_text(if card.running {
+                            format!("Quit {} first - it is running.", card.def.name)
                         } else {
                             format!("Installed by the system ({}) - remove it with the package manager.", inst.path.display())
                         });
@@ -1239,75 +1181,40 @@ fn tile(ui: &mut egui::Ui, c: &Card, glow: egui::TextureId) -> Option<Action> {
                 }
             });
         }
-        if c.confirm_remove && c.job.is_none() {
-            ui.add_space(6.0);
+        if card.confirm_remove && card.job.is_none() {
+            ui.add_space(sp::XS);
             ui.add(
                 egui::Label::new(
-                    RichText::new(format!("Remove {} from this computer? Its settings and your files (shows, presentations) stay.", c.def.name))
-                        .color(WARN),
+                    RichText::new(format!("Remove {} from this computer? Its settings and your files (shows, presentations) stay.", card.def.name))
+                        .color(k::WARN),
                 )
                 .wrap(),
             );
         }
-        if let Some((m, err)) = &c.message {
-            ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(m).color(if *err { ERROR } else { OK })).wrap());
+        if let Some((m, err)) = &card.message {
+            ui.add_space(sp::XS);
+            ui.add(egui::Label::new(RichText::new(m).color(if *err { k::ERROR } else { k::OK })).wrap());
         }
-        if c.notes_open {
+        if card.notes_open {
             if let Some(r) = release {
-                ui.add_space(8.0);
-                ui.separator();
-                ui.label(RichText::new(format!("Version {}", r.version)).strong());
-                ui.add(egui::Label::new(RichText::new(&r.notes).color(MUTED)).wrap());
+                ui.add_space(sp::S);
+                ui_kit::separator(ui);
+                ui.label(ui_kit::strong(format!("Version {}", r.version)));
+                ui.add(egui::Label::new(RichText::new(&r.notes).color(k::TEXT2)).wrap());
                 if !r.page.is_empty() && ui.link("Release page").clicked() {
                     action = Some(Action::Page(r.page.clone()));
                 }
             }
         }
     });
+    // The app's colour: a line along the left edge.
     let r = inner.response.rect;
-    let hovered = ui.rect_contains_pointer(r);
-    let radius = CornerRadius::same(14);
-    let light = if c.running || hovered { 0.30 } else { 0.20 };
-    let glow_rect = Rect::from_min_max(
-        r.min + vec2(1.0, 1.0),
-        pos2(r.right() - 1.0, r.top() + r.height().min(260.0)),
+    ui_kit::row_edge(
+        ui.painter(),
+        Rect::from_min_max(r.min + vec2(1.0, 1.0), pos2(r.right(), r.bottom() - 1.0)),
+        accent,
     );
-    ui.painter().set(
-        bg,
-        Shape::Vec(vec![
-            Shape::rect_filled(r, radius, CARD),
-            Shape::image(
-                glow,
-                glow_rect,
-                Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)),
-                stage::alpha(accent, light),
-            ),
-            // The lamp: a strip of light along the top edge.
-            Shape::rect_filled(
-                Rect::from_min_max(
-                    pos2(r.left() + 22.0, r.top()),
-                    pos2(r.right() - 22.0, r.top() + 3.0),
-                ),
-                CornerRadius::same(2),
-                accent,
-            ),
-            Shape::rect_stroke(
-                r,
-                radius,
-                Stroke::new(
-                    1.0,
-                    if hovered {
-                        stage::alpha(accent, 0.55)
-                    } else {
-                        LINE
-                    },
-                ),
-                egui::StrokeKind::Inside,
-            ),
-        ]),
-    );
-    action
+    (action, r.height())
 }
 
 fn status_line(
@@ -1372,11 +1279,7 @@ fn dev_section(
     message: &Option<(String, bool)>,
     out: &mut Vec<DevAction>,
 ) {
-    Frame::new()
-        .fill(CARD)
-        .stroke(Stroke::new(1.0, LINE))
-        .corner_radius(CornerRadius::same(14))
-        .inner_margin(Margin::symmetric(18, 14))
+    ui_kit::card()
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             for (i, a) in apps.iter().enumerate() {
@@ -1389,8 +1292,8 @@ fn dev_section(
                     ui.separator();
                 }
                 ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(4.0, 34.0), egui::Sense::hover());
-                    ui.painter().rect_filled(r, 2.0, accent);
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(3.0, 34.0), egui::Sense::hover());
+                    ui.painter().rect_filled(r, CornerRadius::ZERO, accent);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let d = a.dev.as_ref();
                         if del.busy == Some(a.id.as_str()) {
@@ -1401,7 +1304,7 @@ fn dev_section(
                                 out.push(DevAction::DeleteCancel);
                             }
                             if ui
-                                .add(egui::Button::new(RichText::new("Delete").strong().color(Color32::WHITE)).fill(ERROR))
+                                .add(ui_kit::danger("Delete"))
                                 .clicked()
                             {
                                 out.push(DevAction::DeleteConfirm(a.id.clone()));
@@ -1417,14 +1320,14 @@ fn dev_section(
                             }
                             if d.and_then(|d| d.release.as_ref()).is_some()
                                 && ui
-                                    .add(egui::Button::new(RichText::new("Release").strong().color(Color32::BLACK)).fill(accent))
+                                    .add(ui_kit::primary("Release", Brand { color: accent, on: c::INK }))
                                     .on_hover_text("Build a new version and upload it (release.sh)")
                                     .clicked()
                             {
                                 out.push(DevAction::Release(a.id.clone()));
                             }
                             if ui
-                                .add(egui::Button::new(RichText::new("Delete…").small().color(MUTED)).frame(false))
+                                .add(ui_kit::ghost("Delete…"))
                                 .on_hover_text("Delete this source folder (with its build files) from this computer")
                                 .clicked()
                             {
@@ -1463,12 +1366,12 @@ fn dev_section(
                                             WARN,
                                         ),
                                     };
-                                    ui.add(egui::Label::new(RichText::new(text).small().color(color)).wrap());
+                                    ui.add(egui::Label::new(RichText::new(text).size(ts::META).color(color)).wrap());
                                 }
                                 None => {
                                     ui.horizontal(|ui| {
                                         if ui
-                                            .add(egui::Button::new(RichText::new("Folder…").small().color(MUTED)).small())
+                                            .add(ui_kit::ghost("Folder…"))
                                             .on_hover_text("Use another source folder")
                                             .clicked()
                                         {
@@ -1495,7 +1398,7 @@ fn dev_section(
                                             ),
                                             (None, _) => ("source not on this computer".into(), MUTED),
                                         };
-                                        let label = ui.add(egui::Label::new(RichText::new(&text).small().color(color)).truncate());
+                                        let label = ui.add(egui::Label::new(RichText::new(&text).size(ts::META).color(color)).truncate());
                                         if dir.is_some() && state.is_none() {
                                             label.on_hover_text(format!(
                                                 "{text}\n\nRun git in that folder in a terminal to see more. A folder that belongs to another user: sudo chown -R \"$USER\": <folder>"
@@ -1529,7 +1432,7 @@ fn dev_section(
                     out.push(DevAction::InstallAll);
                 }
                 if let Some((m, err)) = message {
-                    ui.label(RichText::new(m).small().color(if *err { ERROR } else { OK }));
+                    ui.label(RichText::new(m).size(ts::META).color(if *err { ERROR } else { OK }));
                 }
             });
         });

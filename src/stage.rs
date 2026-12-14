@@ -143,22 +143,6 @@ pub fn banner_image(w: usize, h: usize) -> ColorImage {
     ColorImage::from_rgba_unmultiplied([w, h], &px)
 }
 
-/// A soft white light falling from above the top middle; tinted with an app's colour it lights the
-/// top of its tile.
-pub fn glow_image(n: usize) -> ColorImage {
-    let mut px = Vec::with_capacity(n * n * 4);
-    for y in 0..n {
-        for x in 0..n {
-            let u = (x as f32 + 0.5) / n as f32 - 0.5;
-            let v = (y as f32 + 0.5) / n as f32 + 0.15;
-            let d = (u * u * 1.4 + v * v).sqrt() / 0.85;
-            let a = (1.0 - d).max(0.0).powi(2);
-            px.extend_from_slice(&[255, 255, 255, (a * 255.0) as u8]);
-        }
-    }
-    ColorImage::from_rgba_unmultiplied([n, n], &px)
-}
-
 /// `c` with `alpha` (0..1), for overlays.
 pub fn alpha(c: Color32, alpha: f32) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (alpha.clamp(0.0, 1.0) * 255.0) as u8)
@@ -184,12 +168,5 @@ mod tests {
             right > left * 3,
             "beams on the right ({right}) outshine the title side ({left})"
         );
-    }
-
-    #[test]
-    fn the_glow_fades_to_nothing_at_the_bottom() {
-        let img = glow_image(64);
-        assert!(img.pixels[2 * 64 + 32].a() > 100);
-        assert_eq!(img.pixels[63 * 64 + 32].a(), 0);
     }
 }

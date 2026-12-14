@@ -48,8 +48,14 @@ fn installed(version: &str) -> Option<Installed> {
 
 /// Show Master with an update, Beamweave running, Lantern not installed.
 fn launcher(size: [f32; 2], dev_mode: bool) -> Harness<'static, Launcher> {
+    launcher_scaled(size, 1.0, dev_mode)
+}
+
+/// The same at a display scaling (`size` in points, as the window's size on that display).
+fn launcher_scaled(size: [f32; 2], scale: f32, dev_mode: bool) -> Harness<'static, Launcher> {
     let mut h = Harness::builder()
         .with_size(egui::vec2(size[0], size[1]))
+        .with_pixels_per_point(scale)
         .wgpu()
         .build_eframe(move |cc| {
             let settings = Settings {
@@ -173,4 +179,72 @@ fn developer_section_shows_in_developer_mode() {
     let mut h = launcher([1040.0, 900.0], true);
     h.get_by_label("Release all");
     shot(&mut h, "suite-5-developer");
+}
+
+/// Every widget the window shows, with its rect and whether it is text (for the size checks).
+fn drawn(h: &Harness<'static, Launcher>, scale: f32) -> Vec<(String, egui::Rect, bool)> {
+    use egui_kittest::kittest::NodeT;
+    h.root()
+        .children_recursive()
+        .filter_map(|n| {
+            let a = n.accesskit_node();
+            let b = a.bounding_box()?;
+            let rect = egui::Rect::from_min_max(
+                egui::pos2(b.x0 as f32 / scale, b.y0 as f32 / scale),
+                egui::pos2(b.x1 as f32 / scale, b.y1 as f32 / scale),
+            );
+            let role = format!("{:?}", a.role());
+            let name = a
+                .label()
+                .or_else(|| a.value())
+                .unwrap_or_else(|| role.clone());
+            Some((name, rect, role == "Label"))
+        })
+        .collect()
+}
+
+/// The window at every size and display scaling the suite is checked at: nothing cut off at the
+/// sides, no texts on each other. A physical size below the minimum at a scaling gets the minimum
+/// window (the system cannot make it smaller).
+#[test]
+fn every_size_and_scaling_fits() {
+    let mut report = Vec::new();
+    for (w, h) in [
+        (0.0, 0.0),
+        (1280.0, 720.0),
+        (1920.0, 1080.0),
+        (2560.0, 1440.0),
+    ] {
+        for scale in [1.0f32, 1.5, 2.0] {
+            let size = if w == 0.0 {
+                MIN_SIZE
+            } else {
+                [(w / scale).max(MIN_SIZE[0]), (h / scale).max(MIN_SIZE[1])]
+            };
+            let mut harness = launcher_scaled(size, scale, true);
+            let window = harness.ctx.content_rect();
+            assert!(
+                (window.width() - size[0]).abs() < 1.0,
+                "{window:?} for {size:?}"
+            );
+            let items = drawn(&harness, scale);
+            assert!(
+                items.iter().filter(|i| i.2).count() > 20,
+                "the check sees the window's texts"
+            );
+            let problems = crate::ui_kit::layout_problems(window, &items);
+            let name = format!("size-{}x{}@{}", size[0], size[1], scale);
+            shot(&mut harness, &name);
+            report.push(format!(
+                "{name}: {}",
+                if problems.is_empty() {
+                    "ok".to_string()
+                } else {
+                    problems.join("; ")
+                }
+            ));
+        }
+    }
+    let bad: Vec<_> = report.iter().filter(|l| !l.ends_with(": ok")).collect();
+    assert!(bad.is_empty(), "{report:#?}");
 }

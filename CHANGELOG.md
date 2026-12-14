@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.1.0
+
+- Calmer, more precise window, built on the suite's new design tokens and components (`src/ui_kit.rs`, the
+  same file in every suite app): flat tiles with the app's colour as a line on the left, state as a mark and a
+  word ("Update ready", "Running"), no glow, no pill buttons or counters, no spaced capitals, nothing under
+  12 px. The stage banner stays.
+- Running apps are marked blue (active), not red.
+- Tiles of a row are equally high; up to four columns on wide windows.
+- The window opens where it was closed, at its last size (a place on a monitor that is gone is not used).
+- With the keyboard (Tab) the focused control gets a visible ring; animations follow the system's
+  "reduce motion".
+- New test: every window size (minimum, 1280×720, 1920×1080, 2560×1440) at 100, 150 and 200 % scaling –
+  nothing cut off at the sides, no texts on each other.
+
 ## 1.0.4
 
 - The Linux download runs on older distributions again (e.g. Ubuntu 26.04 LTS): it is built against glibc 2.31
