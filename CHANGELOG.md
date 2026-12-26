@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.1.2
+
+- **Linux:** on desktops that leave the window frame to the program (Ubuntu's GNOME under Wayland) the window has a
+  proper title bar with its name and the usual buttons.
+- The app list describes Beamweave 2 (projection mapping, no LED mapping any more) and Maestro (click tracks) as
+  they are now.
+
 ## 1.1.1
 
 - `ui_kit.rs` (the shared original for all suite apps): the frame counter check is written so that

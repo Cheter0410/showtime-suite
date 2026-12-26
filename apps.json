@@ -31,7 +31,7 @@
     {
       "id": "beamweave",
       "name": "Beamweave",
-      "tagline": "Projection mapping, LED pixel mapping and NDI.",
+      "tagline": "Projection mapping: media, surfaces and projectors on one canvas, with a cue list.",
       "color": "#e94f8a",
       "releases": "Cheter0410/beamweave-releases",
       "macos": {
@@ -146,7 +146,7 @@
     {
       "id": "maestro",
       "name": "Maestro",
-      "tagline": "Click, cues and conductor screen, in the ear and on the stage.",
+      "tagline": "Click tracks with cues and announcements, and the conductor screen.",
       "color": "#f97316",
       "releases": "jay212-1/maestro-releases",
       "icon_url": "https://raw.githubusercontent.com/Cheter0410/showtime-suite-releases/main/icons/maestro.png",
