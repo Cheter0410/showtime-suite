@@ -61,6 +61,7 @@ All live side by side in `~/Desktop/dev` (folder names in lower case):
 | `blueprint` | jay212-1/blueprint | jay212-1/blueprint-releases |
 | `pulse` | jay212-1/pulse | jay212-1/pulse-releases |
 | `maestro` | jay212-1/maestro | jay212-1/maestro-releases |
+| `trace` | jay212-1/trace | jay212-1/trace-releases |
 
 Showtime Suite installs, updates and starts the others; its catalog is `showtime-suite/apps.json`.
 

@@ -171,6 +171,35 @@
         "install_macos": "bash install-mac.sh",
         "install_linux": "./install.sh"
       }
+    },
+    {
+      "id": "trace",
+      "name": "Trace",
+      "tagline": "Signal paths: draw devices and cables, follow a signal, see what a failure takes down.",
+      "color": "#a78bfa",
+      "releases": "jay212-1/trace-releases",
+      "icon_url": "https://raw.githubusercontent.com/Cheter0410/showtime-suite-releases/main/icons/trace.png",
+      "macos": {
+        "asset_suffix": ".dmg",
+        "app": "Trace.app"
+      },
+      "windows": {
+        "asset_prefix": "Trace-Setup-",
+        "asset_suffix": ".exe",
+        "inno_app_id": "{99D65547-4645-4F92-935C-27F9549C5BF7}",
+        "exe": "trace.exe"
+      },
+      "linux": {
+        "asset_suffix": "-linux-x86_64.tar.gz",
+        "bin": "trace"
+      },
+      "dev": {
+        "repo": "jay212-1/trace",
+        "folder": "trace",
+        "release": "./release.sh",
+        "install_macos": "bash install-mac.sh",
+        "install_linux": "./install.sh"
+      }
     }
   ]
 }

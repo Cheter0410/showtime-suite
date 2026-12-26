@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.1.3
+
+- New app in the list: Trace draws the signal paths of a show, follows a signal and plays through failures.
+
 ## 1.1.2
 
 - **Linux:** on desktops that leave the window frame to the program (Ubuntu's GNOME under Wayland) the window has a
