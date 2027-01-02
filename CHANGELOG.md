@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- Windows: installing or updating an app no longer opens it afterwards, which matters most for *Update all*. It works with
+  installers built from now on; older ones ignore the switch and still open the app.
+
 ## 1.4.0
 
 - Ready for programs without a window that cover a display, such as NDI Screen: the card asks before it starts one,

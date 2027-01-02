@@ -340,6 +340,8 @@ pub fn install_files(app: &AppDef, file: &Path, version: &str) -> Result<(), Str
             "/NORESTART",
             "/CURRENTUSER",
             "/NOCANCEL",
+            // Our own switch: do not open the app afterwards (see [Code] in its .iss file).
+            "/START=0",
         ]);
         let target =
             std::env::var_os("LOCALAPPDATA").map(|d| windows_app_dir(Path::new(&d), &app.name));
