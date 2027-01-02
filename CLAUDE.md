@@ -78,6 +78,10 @@ cargo clippy --all-targets
 - `apps.json` is the catalog. When it changes, copy the same file to the default branch of
   `Cheter0410/showtime-suite-releases` – installed copies read the catalog from there (see README, "Adding
   an app").
+- `apps-pending.json` holds entries that are not live yet (NDI Screen); the README says what is missing.
+  Programs without a window go into `background_apps`, which launchers before 1.4.0 do not read.
+- `src/ops.rs` is everything the window does to the outside world; `src/ui_flow_tests.rs` runs the window with
+  a made-up one.
 - The `dev` part of each app (repo, folder, release command) is how Showtime Suite finds the checkouts and
   runs releases. Folder names are lower case (`show-master`, `lantern`, `beamweave`).
 - Until 0.1 this was **Stagehand**. `src/migrate.rs` (and `user_apps_move` / `mac_folder_move` in

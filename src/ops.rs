@@ -2,6 +2,7 @@
 //! process. Behind a trait, so the tests run the same window and the same worker
 //! steps with made-up releases and apps.
 
+use crate::background;
 use crate::catalog::AppDef;
 use crate::github::{self, Asset, Release};
 use crate::system::{self, Installed};
@@ -12,6 +13,8 @@ use std::path::{Path, PathBuf};
 pub struct Found {
     pub installed: Option<Installed>,
     pub running: bool,
+    /// Starts with the computer; none when the app has no such switch.
+    pub autostart: Option<bool>,
 }
 
 pub trait Ops: Send + Sync {
@@ -26,6 +29,10 @@ pub trait Ops: Send + Sync {
     fn install_self(&self, me: &AppDef, file: &Path, version: &str) -> Result<(), String>;
     fn uninstall(&self, app: &AppDef, inst: &Installed) -> Result<(), String>;
     fn launch(&self, app: &AppDef, inst: &Installed) -> Result<(), String>;
+    /// Stop a program without a window: this one only.
+    fn stop(&self, app: &AppDef, inst: &Installed) -> Result<(), String>;
+    /// Switch starting with the computer on or off, by the program's own command line.
+    fn set_autostart(&self, app: &AppDef, inst: &Installed, on: bool) -> Result<(), String>;
     /// End this process (the new Showtime Suite takes over).
     fn quit(&self);
 }
@@ -43,7 +50,11 @@ impl Ops for System {
         let running = installed
             .as_ref()
             .is_some_and(|i| system::is_running(app, i));
-        Found { installed, running }
+        Found {
+            installed,
+            running,
+            autostart: background::autostart(app),
+        }
     }
 
     fn download(&self, a: &Asset, progress: &dyn Fn(u64, u64)) -> Result<PathBuf, String> {
@@ -59,11 +70,23 @@ impl Ops for System {
     }
 
     fn uninstall(&self, app: &AppDef, inst: &Installed) -> Result<(), String> {
+        // The system would go on trying to start it.
+        if background::autostart(app) == Some(true) && !system::is_running(app, inst) {
+            background::set_autostart(app, inst, false)?;
+        }
         system::uninstall(app, inst)
     }
 
     fn launch(&self, _app: &AppDef, inst: &Installed) -> Result<(), String> {
         system::launch(inst)
+    }
+
+    fn stop(&self, app: &AppDef, inst: &Installed) -> Result<(), String> {
+        background::stop(app, inst)
+    }
+
+    fn set_autostart(&self, app: &AppDef, inst: &Installed, on: bool) -> Result<(), String> {
+        background::set_autostart(app, inst, on)
     }
 
     fn quit(&self) {

@@ -1,0 +1,36 @@
+{
+  "background_apps": [
+    {
+      "id": "ndi-screen",
+      "name": "NDI Screen",
+      "tagline": "Shows one NDI source full screen on a display. Controlled from Pulse.",
+      "color": "#a3e635",
+      "releases": "jay212-1/ndi-screen-releases",
+      "macos": {
+        "asset_suffix": ".dmg",
+        "app": "NDI Screen.app"
+      },
+      "windows": {
+        "asset_prefix": "NDI-Screen-Setup-",
+        "asset_suffix": ".exe",
+        "inno_app_id": "{F45BD3A9-0EFF-48FB-8352-7710D6E8EE54}",
+        "exe": "ndi-screen.exe"
+      },
+      "linux": {
+        "asset_suffix": "-linux-x86_64.tar.gz",
+        "bin": "ndi-screen"
+      },
+      "background": {
+        "hint": "Pulse chooses the source and the display.",
+        "mac_program": "ndi-screen",
+        "autostart": {
+          "on": ["--autostart", "on"],
+          "off": ["--autostart", "off"],
+          "mac_label": "com.cheter.ndi-screen",
+          "windows_value": "NDI Screen",
+          "linux_entry": "ndi-screen"
+        }
+      }
+    }
+  ]
+}

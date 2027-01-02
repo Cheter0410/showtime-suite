@@ -5,6 +5,18 @@ use super::*;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
+/// One window at a time: the Vulkan loader on Linux crashes now and then when several tests make
+/// their devices at once. Held until the test (its thread) ends.
+pub fn take_turn() {
+    use std::cell::RefCell;
+    use std::sync::{Mutex, MutexGuard};
+    static TURN: Mutex<()> = Mutex::new(());
+    thread_local!(static MINE: RefCell<Option<MutexGuard<'static, ()>>> = const { RefCell::new(None) });
+    MINE.with_borrow_mut(|m| {
+        m.get_or_insert_with(|| TURN.lock().unwrap_or_else(|e| e.into_inner()));
+    });
+}
+
 /// A download that fits this computer, so Install / Update are offered.
 pub fn file_name(def: &AppDef, version: &str) -> String {
     if cfg!(target_os = "macos") {
@@ -57,6 +69,7 @@ fn launcher(size: [f32; 2], dev_mode: bool) -> Harness<'static, Launcher> {
 
 /// The same at a display scaling (`size` in points, as the window's size on that display).
 fn launcher_scaled(size: [f32; 2], scale: f32, dev_mode: bool) -> Harness<'static, Launcher> {
+    take_turn();
     let mut h = Harness::builder()
         .with_size(egui::vec2(size[0], size[1]))
         .with_pixels_per_point(scale)

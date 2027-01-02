@@ -52,6 +52,40 @@ the Inno Setup `AppId`) and copy the same file to the default branch of `Cheter0
 installed copies read the catalog from there, so the new app appears without a new Showtime Suite. An app
 that is not built in needs an `icon_url` (PNG).
 
+Try an entry out before it goes live: `SHOWTIME_SUITE_CATALOG=<file> showtime-suite` adds the apps of that
+file to the built-in ones and leaves the live catalog alone.
+
+### Programs without a window
+
+A program that has no UI and covers a display while it runs goes into the list `background_apps` instead of
+`apps`, with a `background` part (a hint shown before it starts, its program inside the macOS bundle, its options
+for starting with the computer). Its card says "Start…" and "Stop…" instead of "Open", asks both times, and has
+the switch "Start with this computer". Launchers before 1.4.0 do not read `background_apps`, so they never show
+a card that would cover a display without asking.
+
+### NDI Screen: what is missing
+
+The launcher (from 1.4.0) has all it needs, icon and texts included. The finished entry is in
+`apps-pending.json`; no launcher reads that file by itself. It goes live in this order:
+
+1. **Packages** in the `ndi-screen` project, each of which holds the program and reports its version:
+   - macOS: `NDI-Screen-x.y.z.dmg` with `NDI Screen.app` in it: the program as `Contents/MacOS/ndi-screen`,
+     the version as `CFBundleShortVersionString`, and `LSUIElement` so that it has no Dock icon.
+   - Windows: `NDI-Screen-Setup-x.y.z.exe` (Inno Setup, per user, `ndi-screen.exe`) with the `AppId` from
+     `apps-pending.json`. It must not start the program after a silent install: no `[Run]` entry, or one with
+     `skipifsilent`. Otherwise an update covers a display.
+   - Linux: `ndi-screen-x.y.z-linux-x86_64.tar.gz` with one folder that holds `ndi-screen`.
+2. **A public releases repository**, `jay212-1/ndi-screen-releases` (the source stays private), with a first
+   release that has all three files.
+3. **Showtime Suite 1.4.0 or newer released** for every system.
+4. **A test** with the real files on each system:
+   `SHOWTIME_SUITE_CATALOG=apps-pending.json showtime-suite`: install, start, stop, start with the computer,
+   update, remove.
+5. **The entry itself:** move the list `background_apps` from `apps-pending.json` into `apps.json` here (and
+   delete `apps-pending.json` with its test), then copy `apps.json` to `Cheter0410/showtime-suite-releases`.
+
+The computer also needs the NDI runtime; the packages do not contain it.
+
 ## Build and install
 
 Linux (no sudo: it goes into `~/.local/share/showtime-suite/apps`, the folder Showtime Suite installs all apps

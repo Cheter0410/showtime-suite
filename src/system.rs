@@ -929,7 +929,14 @@ mod tests {
             path,
         };
         let app = crate::catalog::Catalog::built_in().apps[0].clone();
-        launch(&inst).unwrap();
+        // Busy for a moment when another test starts a process while the copy is written.
+        assert!((0..100).any(|_| {
+            let started = launch(&inst).is_ok();
+            if !started {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            started
+        }));
         let start = std::time::Instant::now();
         while is_running(&app, &inst) {
             assert!(start.elapsed().as_secs() < 10, "still counts as running");
@@ -981,6 +988,7 @@ mod tests {
                 bin: "demo".into(),
             }),
             dev: None,
+            background: None,
         };
         // First a newer one, then back to the older: nothing of the newer stays.
         install_tarball(&app, &archive("1.1.0", Some("new.dat")), "1.1.0").unwrap();

@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.4.0
+
+- Ready for programs without a window that cover a display, such as NDI Screen: the card asks before it starts one,
+  shows whether it runs, stops exactly that program (and no other copy), and has a switch "Start with this
+  computer". Removing such a program switches that off first.
+- NDI Screen itself is not in the list yet: its entry waits in `apps-pending.json` until there are releases (see
+  README, "NDI Screen: what is missing").
+- `SHOWTIME_SUITE_CATALOG=<file>` tries out a catalog file without publishing it.
+
 ## 1.3.0
 
 - **Earlier versions…** on every card lists the releases that have a file for this system, with date and what's new,

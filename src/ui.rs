@@ -63,6 +63,8 @@ enum Msg {
     Repos(Vec<(String, RepoEntry)>),
     /// An app was uninstalled (or not).
     Removed(String, Result<(), String>),
+    /// A program without a window was stopped, or its autostart switched (or not).
+    Switched(String, Result<(), String>),
     /// A source checkout was deleted (or not).
     Deleted(String, Result<String, String>),
 }
@@ -72,6 +74,8 @@ enum Job {
     Download(u64, u64),
     Install,
     Remove,
+    /// A program without a window is being stopped.
+    Stop,
 }
 
 struct Card {
@@ -79,6 +83,8 @@ struct Card {
     installed: Option<Installed>,
     detected: bool,
     running: bool,
+    /// Starts with the computer (only programs without a window have the switch).
+    autostart: Option<bool>,
     latest: Option<Result<Option<Release>, String>>,
     job: Option<Job>,
     message: Option<(String, bool)>,
@@ -91,6 +97,8 @@ struct Card {
     hold_next: Option<String>,
     /// "Remove from this computer?" is being asked.
     confirm_remove: bool,
+    /// A program without a window: starting (true) or stopping it is being asked.
+    confirm_run: Option<bool>,
     icon: Option<egui::TextureHandle>,
 }
 
@@ -254,6 +262,7 @@ impl Launcher {
                         installed: None,
                         detected: false,
                         running: false,
+                        autostart: None,
                         latest: None,
                         job: None,
                         message: None,
@@ -262,6 +271,7 @@ impl Launcher {
                         held: None,
                         hold_next: None,
                         confirm_remove: false,
+                        confirm_run: None,
                         icon,
                     }
                 }
@@ -325,6 +335,7 @@ impl Launcher {
                     if let Some(c) = self.card_mut(&id) {
                         c.installed = found.installed;
                         c.running = found.running;
+                        c.autostart = found.autostart;
                         c.detected = true;
                     }
                 }
@@ -376,8 +387,9 @@ impl Launcher {
                             Ok(()) => (format!("{} is installed.", c.def.name), false),
                             Err(InstallError::Running) => (
                                 format!(
-                                    "{} is running. Quit it first - a show may be going on.",
-                                    c.def.name
+                                    "{} is running. {} it first - a show may be going on.",
+                                    c.def.name,
+                                    quit_word(&c.def)
                                 ),
                                 true,
                             ),
@@ -404,6 +416,13 @@ impl Launcher {
                             Ok(()) => (format!("{} was removed.", c.def.name), false),
                             Err(e) => (e, true),
                         });
+                    }
+                    self.detect(ctx);
+                }
+                Msg::Switched(id, r) => {
+                    if let Some(c) = self.card_mut(&id) {
+                        c.job = None;
+                        c.message = r.err().map(|e| (e, true));
                     }
                     self.detect(ctx);
                 }
@@ -618,6 +637,48 @@ impl Launcher {
         });
     }
 
+    /// Start a program without a window, or stop it (on a worker thread: it waits for the end).
+    fn run_background(&mut self, id: &str, on: bool, ctx: &egui::Context) {
+        let (tx, cx, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
+        let Some(c) = self.card_mut(id) else { return };
+        c.confirm_run = None;
+        let Some(inst) = c.installed.clone() else {
+            return;
+        };
+        if on {
+            c.message = ops.launch(&c.def, &inst).err().map(|e| (e, true));
+            // It is there in a moment: look again soon.
+            if let Some(t) = Instant::now().checked_sub(Duration::from_secs(3)) {
+                self.last_detect = t;
+            }
+            return;
+        }
+        c.job = Some(Job::Stop);
+        c.message = None;
+        let def = c.def.clone();
+        std::thread::spawn(move || {
+            let r = ops.stop(&def, &inst);
+            let _ = tx.send(Msg::Switched(def.id, r));
+            cx.request_repaint();
+        });
+    }
+
+    fn switch_autostart(&mut self, id: &str, on: bool, ctx: &egui::Context) {
+        let (tx, cx, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
+        let Some(c) = self.card_mut(id) else { return };
+        let Some(inst) = c.installed.clone() else {
+            return;
+        };
+        c.autostart = Some(on);
+        c.message = None;
+        let def = c.def.clone();
+        std::thread::spawn(move || {
+            let r = ops.set_autostart(&def, &inst, on);
+            let _ = tx.send(Msg::Switched(def.id, r));
+            cx.request_repaint();
+        });
+    }
+
     fn start_install(&mut self, id: &str, ctx: &egui::Context) {
         let Some(c) = self.cards.iter().find(|c| c.def.id == id) else {
             return;
@@ -803,6 +864,7 @@ impl Launcher {
         for c in &mut self.cards {
             c.message = None;
             c.confirm_remove = false;
+            c.confirm_run = None;
         }
         self.batch = Some(Batch::new(items));
         self.batch_step(ctx);
@@ -888,6 +950,7 @@ fn self_def() -> AppDef {
             install_macos: Some("bash install-mac.sh".into()),
             install_linux: Some("./install.sh".into()),
         }),
+        background: None,
     }
 }
 
@@ -930,6 +993,10 @@ enum Action {
     /// Show / hide the "remove?" question.
     AskRemove(bool),
     Remove,
+    /// Ask before a program without a window starts (true) or stops; `None`: never mind.
+    AskRun(Option<bool>),
+    Run(bool),
+    Autostart(bool),
 }
 
 impl eframe::App for Launcher {
@@ -1080,6 +1147,15 @@ impl eframe::App for Launcher {
                     }
                 }
                 Action::Remove => self.start_remove(&id, &ctx),
+                Action::AskRun(on) => {
+                    if let Some(c) = self.card_mut(&id) {
+                        c.confirm_run = on;
+                        c.versions = None;
+                        c.message = None;
+                    }
+                }
+                Action::Run(on) => self.run_background(&id, on, &ctx),
+                Action::Autostart(on) => self.switch_autostart(&id, on, &ctx),
             }
         }
         ui_kit::focus_ring(&ctx);
@@ -1361,7 +1437,7 @@ fn self_update_bar(ui: &mut egui::Ui, r: &Release, job: Option<Job>, error: Opti
                                 .desired_width(180.0),
                         );
                     }
-                    Some(Job::Install | Job::Remove) => {
+                    Some(Job::Install | Job::Remove | Job::Stop) => {
                         ui.label("Installing…");
                         ui.spinner();
                     }
@@ -1395,10 +1471,57 @@ fn primary_button(text: &str, accent: Color32) -> egui::Button<'_> {
     .min_size(vec2(104.0, ui_kit::BUTTON_H))
 }
 
+/// How a running app is ended.
+fn quit_word(def: &AppDef) -> &'static str {
+    if def.background.is_some() {
+        "Stop"
+    } else {
+        "Quit"
+    }
+}
+
+/// What the main button says: a program without a window has nothing to open.
+fn open_word(c: &Card) -> &'static str {
+    match (&c.def.background, c.running) {
+        (None, _) => "Open",
+        (Some(_), false) => "Start…",
+        (Some(_), true) => "Stop…",
+    }
+}
+
+fn open_action(c: &Card) -> Action {
+    match c.def.background {
+        None => Action::Open,
+        Some(_) => Action::AskRun(Some(!c.running)),
+    }
+}
+
+/// What is asked before a program without a window starts or stops.
+fn run_question(c: &Card, on: bool) -> String {
+    let name = &c.def.name;
+    if on {
+        let hint = c.def.background.as_ref().map_or("", |b| b.hint.as_str());
+        let t = format!(
+            "{name} has no window: it covers a whole display until you stop it here. {hint}"
+        );
+        return t.trim_end().to_string();
+    }
+    let again = if c.autostart == Some(true) {
+        " It starts again at the next login."
+    } else {
+        ""
+    };
+    format!("Stop {name}? Its picture goes away and the display shows the desktop.{again}")
+}
+
 /// Why an app can't be replaced or removed right now.
 fn blocked(c: &Card) -> String {
     if c.running {
-        format!("Quit {} first - it is running.", c.def.name)
+        format!(
+            "{} {} first - it is running.",
+            quit_word(&c.def),
+            c.def.name
+        )
     } else {
         "Wait until \"Update all\" is through.".into()
     }
@@ -1456,6 +1579,8 @@ fn tile(
     let installed_version = card.installed.as_ref().and_then(|i| i.version.clone());
     let update = has_update(card);
     let waits = batch.is_some_and(|b| b.waits(&card.def.id));
+    // A question takes the place of the buttons.
+    let asks = card.confirm_remove || card.confirm_run.is_some();
     let mut action = None;
     let inner = ui_kit::card().inner_margin(Margin { left: 19, right: 16, top: 16, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1520,6 +1645,20 @@ fn tile(
                 ui.spinner();
                 ui.label("Removing…");
             }
+            Some(Job::Stop) => {
+                ui.spinner();
+                ui.label("Stopping…");
+            }
+            None if card.confirm_run.is_some() => {
+                let on = card.confirm_run == Some(true);
+                let b = if on { primary_button("Start", accent) } else { ui_kit::danger("Stop").min_size(vec2(96.0, ui_kit::BUTTON_H)) };
+                if ui.add(b).clicked() {
+                    action = Some(Action::Run(on));
+                }
+                if ui.add(ui_kit::secondary("Cancel").min_size(vec2(0.0, ui_kit::BUTTON_H))).clicked() {
+                    action = Some(Action::AskRun(None));
+                }
+            }
             None if card.confirm_remove => {
                 if ui.add(ui_kit::danger("Remove").min_size(vec2(96.0, ui_kit::BUTTON_H))).clicked() {
                     action = Some(Action::Remove);
@@ -1537,18 +1676,26 @@ fn tile(
                         if b.clicked() {
                             action = Some(Action::Install);
                         }
-                        if ui.add(ui_kit::secondary("Open").min_size(vec2(0.0, ui_kit::BUTTON_H))).clicked() {
-                            action = Some(Action::Open);
+                        if ui.add(ui_kit::secondary(open_word(card)).min_size(vec2(0.0, ui_kit::BUTTON_H))).clicked() {
+                            action = Some(open_action(card));
                         }
-                    } else if ui.add(primary_button("Open", accent)).clicked() {
-                        action = Some(Action::Open);
+                    } else if ui.add(primary_button(open_word(card), accent)).clicked() {
+                        action = Some(open_action(card));
                     }
                 } else if supported && asset.is_some() && ui.add_enabled(batch.is_none(), primary_button("Install", accent)).on_disabled_hover_text(blocked(card)).clicked() {
                     action = Some(Action::Install);
                 }
             }
         });
-        if let Some(v) = held_back(card).filter(|_| card.job.is_none() && !card.confirm_remove) {
+        if let Some(was) = card.autostart.filter(|_| card.installed.is_some() && card.job.is_none() && !asks) {
+            let mut on = was;
+            ui.add_space(sp::XS);
+            let b = egui::Checkbox::new(&mut on, RichText::new("Start with this computer").size(ts::META).color(k::TEXT2));
+            if ui.add(b).on_hover_text("From the next login on").changed() {
+                action = Some(Action::Autostart(on));
+            }
+        }
+        if let Some(v) = held_back(card).filter(|_| card.job.is_none() && !asks) {
             ui.add_space(sp::XS);
             if ui
                 .add(ui_kit::ghost(&format!("Offer {v} again")))
@@ -1558,7 +1705,7 @@ fn tile(
                 action = Some(Action::Offer);
             }
         }
-        if card.job.is_none() && !card.confirm_remove {
+        if card.job.is_none() && !asks {
             ui.add_space(sp::XS);
             ui.horizontal(|ui| {
                 ui.spacing_mut().button_padding = vec2(0.0, 2.0);
@@ -1601,6 +1748,10 @@ fn tile(
                 )
                 .wrap(),
             );
+        }
+        if let Some(on) = card.confirm_run.filter(|_| card.job.is_none()) {
+            ui.add_space(sp::XS);
+            ui.add(egui::Label::new(RichText::new(run_question(card, on)).color(k::WARN)).wrap());
         }
         if let Some((m, err)) = &card.message {
             ui.add_space(sp::XS);

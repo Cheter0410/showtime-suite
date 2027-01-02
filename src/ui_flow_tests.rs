@@ -16,6 +16,7 @@ struct World {
     /// App id -> installed version.
     installed: HashMap<String, String>,
     running: Vec<String>,
+    autostart: bool,
     /// Starts while its download runs.
     starts_late: Option<String>,
     /// Its download fails.
@@ -56,6 +57,7 @@ impl Ops for Fake {
                 path: PathBuf::from("/nowhere").join(&app.id),
             }),
             running: w.running.contains(&app.id),
+            autostart: app.background.as_ref().map(|_| w.autostart),
         }
     }
 
@@ -105,6 +107,20 @@ impl Ops for Fake {
         Ok(())
     }
 
+    fn stop(&self, app: &AppDef, _inst: &Installed) -> Result<(), String> {
+        let mut w = self.world();
+        w.log.push(format!("stop {}", app.id));
+        w.running.retain(|r| r != &app.id);
+        Ok(())
+    }
+
+    fn set_autostart(&self, app: &AppDef, _inst: &Installed, on: bool) -> Result<(), String> {
+        let mut w = self.world();
+        w.log.push(format!("autostart {} {on}", app.id));
+        w.autostart = on;
+        Ok(())
+    }
+
     fn quit(&self) {
         self.world().log.push("quit".into());
     }
@@ -147,6 +163,7 @@ fn window_with(
     }
     let fake = Arc::new(Fake(Mutex::new(world)));
     let ops = fake.clone();
+    super::ui_tests::take_turn();
     let mut h = Harness::builder()
         .with_size(vec2(size[0], size[1]))
         .wgpu()
@@ -487,4 +504,84 @@ fn no_way_back_while_the_app_runs() {
     choose(&mut h, 0);
     assert!(h.query_by_label("Install 1.9.0").is_none());
     assert!(installs(&fake).is_empty());
+}
+
+/// The test catalog: Pulse and the entry of NDI Screen that waits for its releases.
+fn with_ndi_screen() -> Catalog {
+    let mut cat = Catalog::parse(include_str!("../apps-pending.json")).unwrap_or_default();
+    let pulse = Catalog::built_in()
+        .apps
+        .into_iter()
+        .filter(|a| a.id == "pulse");
+    cat.apps.extend(pulse);
+    cat
+}
+
+#[test]
+fn a_program_without_a_window_asks_before_it_covers_a_display() {
+    let (mut h, fake) = window_with(
+        with_ndi_screen(),
+        Settings::default(),
+        World::default(),
+        &[
+            ("ndi-screen", "0.2.0", "0.2.0"),
+            ("pulse", "1.0.0", "1.0.0"),
+        ],
+        [820.0, 620.0],
+    );
+    h.get_by_label("NDI Screen");
+    assert_eq!(h.get_all_by_label("Open").count(), 1, "only Pulse opens");
+    super::ui_tests::shot(&mut h, "screen-1-installed");
+    click(&mut h, "Start…");
+    assert!(installs(&fake).is_empty(), "it asks first");
+    super::ui_tests::shot(&mut h, "screen-2-start");
+    click(&mut h, "Cancel");
+    assert!(installs(&fake).is_empty());
+    click(&mut h, "Start…");
+    click(&mut h, "Start");
+    until(&mut h, "it runs", |l| l.cards.iter().any(|c| c.running));
+    h.get_by_label("Running");
+
+    click(&mut h, "Start with this computer");
+    until(&mut h, "autostart is on", |l| {
+        l.cards.iter().any(|c| c.autostart == Some(true))
+    });
+    super::ui_tests::shot(&mut h, "screen-3-running");
+    click(&mut h, "Stop…");
+    super::ui_tests::shot(&mut h, "screen-4-stop");
+    click(&mut h, "Stop");
+    until(&mut h, "it is stopped", |l| {
+        no_jobs(l) && l.cards.iter().all(|c| !c.running)
+    });
+    assert_eq!(
+        installs(&fake),
+        [
+            "launch ndi-screen",
+            "autostart ndi-screen true",
+            "stop ndi-screen"
+        ]
+    );
+}
+
+#[test]
+fn a_running_screen_is_not_updated() {
+    let world = World {
+        running: vec!["ndi-screen".into()],
+        ..World::default()
+    };
+    let (mut h, fake) = window_with(
+        with_ndi_screen(),
+        Settings::default(),
+        world,
+        &[
+            ("ndi-screen", "0.2.0", "0.3.0"),
+            ("pulse", "1.0.0", "1.1.0"),
+        ],
+        [820.0, 620.0],
+    );
+    super::ui_tests::shot(&mut h, "screen-5-update");
+    click(&mut h, "Update all");
+    until(&mut h, "the end", |l| l.batch.is_none());
+    h.get_by_label("NDI Screen: not updated, it is running");
+    assert_eq!(installs(&fake), ["install pulse 1.1.0"]);
 }
