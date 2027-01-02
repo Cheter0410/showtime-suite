@@ -27,7 +27,7 @@ pub struct Asset {
     pub sha256: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Release {
     pub version: String,
     pub notes: String,
@@ -63,27 +63,32 @@ pub fn get_text(url: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The newest published release of `repo` that `usable` accepts (one that has
-/// a file for this system: the Mac and the PC publish on their own, so the
-/// very newest may not have it yet). Without any usable one, the newest.
-/// `Ok(None)` if there is no release yet.
-pub fn latest(repo: &str, usable: impl Fn(&Release) -> bool) -> Result<Option<Release>, String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=20");
+/// The published releases of `repo` (the last `count` at most); empty if there
+/// is none yet.
+pub fn releases(repo: &str, count: u32) -> Result<Vec<Release>, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page={count}");
     let Some(text) = get_text(&url)? else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
     let json: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    Ok(newest(&json, usable))
+    Ok(published(&json))
 }
 
-pub fn newest(list: &Value, usable: impl Fn(&Release) -> bool) -> Option<Release> {
+/// The releases in GitHub's answer, without drafts and prereleases.
+pub fn published(list: &Value) -> Vec<Release> {
     let flag = |j: &Value, k: &str| j.get(k).and_then(Value::as_bool).unwrap_or(false);
-    let all: Vec<Release> = list
-        .as_array()?
-        .iter()
+    list.as_array()
+        .into_iter()
+        .flatten()
         .filter(|j| !flag(j, "draft") && !flag(j, "prerelease"))
         .filter_map(parse_release)
-        .collect();
+        .collect()
+}
+
+/// The newest release that `usable` accepts (one that has a file for this
+/// system: the Mac and the PC publish on their own, so the very newest may not
+/// have it yet). Without any usable one, the newest.
+pub fn newest(all: &[Release], usable: impl Fn(&Release) -> bool) -> Option<Release> {
     let best = |v: Vec<&Release>| {
         v.into_iter()
             .reduce(|a, b| {
@@ -230,6 +235,7 @@ mod tests {
             {"tag_name": "v0.1.0", "assets": [{"name": "A-0.1.0.dmg", "browser_download_url": "u"}]},
             {"tag_name": "v0.1.1", "assets": [{"name": "A-0.1.1.dmg", "browser_download_url": "u"}]}
         ]);
+        let list = published(&list);
         let mac = |r: &Release| r.asset("", ".dmg").is_some();
         assert_eq!(newest(&list, mac).unwrap().version, "0.1.1");
         assert_eq!(
@@ -245,7 +251,7 @@ mod tests {
                 .version,
             "0.2.0"
         );
-        assert!(newest(&serde_json::json!([]), mac).is_none());
+        assert!(newest(&published(&serde_json::json!([])), mac).is_none());
     }
 
     #[test]

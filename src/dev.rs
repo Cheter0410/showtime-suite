@@ -19,6 +19,12 @@ pub struct Settings {
     pub dev_mode: bool,
     /// App id -> folder of its source checkout (chosen by hand).
     pub repos: BTreeMap<String, String>,
+    /// "Update all" is restarting Showtime Suite: what to tell afterwards.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pending: Option<crate::batch::Pending>,
+    /// Where they are kept; without it (tests) nothing is written.
+    #[serde(skip)]
+    pub file: Option<PathBuf>,
 }
 
 fn settings_file() -> Option<PathBuf> {
@@ -27,19 +33,26 @@ fn settings_file() -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Self {
-        settings_file()
+        Self::load_from(settings_file())
+    }
+
+    pub fn load_from(file: Option<PathBuf>) -> Self {
+        let mut s: Self = file
+            .as_ref()
             .and_then(|f| std::fs::read_to_string(f).ok())
             .and_then(|t| serde_json::from_str(&t).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        s.file = file;
+        s
     }
 
     pub fn save(&self) {
-        let Some(f) = settings_file() else { return };
+        let Some(f) = &self.file else { return };
         if let Some(d) = f.parent() {
             let _ = std::fs::create_dir_all(d);
         }
         if let Ok(t) = serde_json::to_string_pretty(self) {
-            let _ = crate::paths::write_replacing(&f, t.as_bytes());
+            let _ = crate::paths::write_replacing(f, t.as_bytes());
         }
     }
 }

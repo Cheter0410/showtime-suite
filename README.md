@@ -5,6 +5,9 @@ Beamweave and whatever comes next. Written in Rust (egui), for macOS, Windows an
 
 - One card per app: installed version, newest release, **Install**, **Update**, **Open**, and what's new.
 - Downloads come from each app's GitHub releases and are checked against the SHA-256 GitHub lists.
+- **Update all** (from two updates on) installs them one after another, Showtime Suite last: a running app is
+  skipped, a failure does not stop the others, "Stop" ends it after the current one, and a summary says what
+  came of each.
 - A running app is never replaced (a show may be going on).
 - **Remove…** on a card uninstalls the app (macOS: the bundle, Windows: its own uninstaller, Linux: the
   folder, menu entry and command). Settings and files made with it stay. A copy the system installed

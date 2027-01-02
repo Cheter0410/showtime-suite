@@ -2,15 +2,18 @@
 //! (Install, Update, Open). Network and installs run on worker threads that
 //! report back through a channel.
 
+use crate::batch::{self, Batch, Item, Line, Outcome, Pending};
 use crate::catalog::{self, AppDef, Catalog};
 use crate::dev::{self, RepoState, Settings, Step};
 use crate::github::{self, Release};
+use crate::ops::{self, Found, InstallError, Ops};
 use crate::stage;
 use crate::system::{self, Installed};
 use egui::{pos2, vec2, Color32, CornerRadius, Frame, Margin, Rect, RichText, Shape, Vec2};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A source checkout, its git state, and why git failed there (if it did).
@@ -36,17 +39,23 @@ pub const MIN_SIZE: [f32; 2] = [520.0, 420.0];
 #[path = "ui_tests.rs"]
 mod ui_tests;
 
+#[cfg(test)]
+#[path = "ui_flow_tests.rs"]
+mod ui_flow_tests;
+
 /// This program as an entry of its own releases (self-update).
 const SELF_RELEASES: &str = "Cheter0410/showtime-suite-releases";
+/// Its id among the apps.
+const SELF_ID: &str = "showtime-suite";
 
 enum Msg {
     Catalog(Catalog),
-    Detected(String, Option<Installed>, bool),
+    Detected(String, Found),
     Latest(String, Result<Option<Release>, String>),
     Icon(String, Vec<u8>),
     Progress(String, u64, u64),
     Installing(String),
-    Finished(String, Result<(), String>),
+    Finished(String, Result<(), InstallError>),
     SelfLatest(Option<Release>),
     /// Source checkouts found: (app id, (folder, state, git problem)).
     Repos(Vec<(String, RepoEntry)>),
@@ -98,6 +107,11 @@ pub struct Launcher {
     deleting: Option<String>,
     /// The stage banner (made on first use).
     banner: Option<egui::TextureHandle>,
+    /// "Update all" at work, and what came of the last one.
+    batch: Option<Batch>,
+    summary: Vec<Line>,
+    /// GitHub, the installed apps and this process (made up in the tests).
+    ops: Arc<dyn Ops>,
     /// Size and place of the window.
     pub window: ui_kit::window::Keeper,
 }
@@ -122,6 +136,7 @@ impl Launcher {
     pub fn new(ctx: &egui::Context, window: ui_kit::window::Keeper) -> Self {
         let mut l = Self::offline(ctx, Settings::load(), Catalog::load());
         l.window = window;
+        l.take_pending();
         l.refresh(ctx);
         // The live catalog (new apps without a new Showtime Suite).
         let (tx, c) = (l.tx.clone(), ctx.clone());
@@ -132,10 +147,10 @@ impl Launcher {
             }
         });
         // A newer Showtime Suite?
-        let (tx, c) = (l.tx.clone(), ctx.clone());
+        let (tx, c, ops) = (l.tx.clone(), ctx.clone(), l.ops.clone());
         std::thread::spawn(move || {
             let me = self_def();
-            let r = github::latest(SELF_RELEASES, |r| system::pick_asset(&me, r).is_some())
+            let r = latest(ops.as_ref(), &me)
                 .ok()
                 .flatten()
                 .filter(|r| github::is_newer(&r.version, env!("CARGO_PKG_VERSION")));
@@ -166,6 +181,9 @@ impl Launcher {
             delete_ask: None,
             deleting: None,
             banner: None,
+            batch: None,
+            summary: Vec::new(),
+            ops: Arc::new(ops::System),
             window: ui_kit::window::Keeper::default(),
         };
         l.set_catalog(catalog, ctx);
@@ -231,9 +249,9 @@ impl Launcher {
         let defs: Vec<AppDef> = self.cards.iter().map(|c| c.def.clone()).collect();
         self.detect(ctx);
         for def in defs {
-            let (tx, c) = (self.tx.clone(), ctx.clone());
+            let (tx, c, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
             std::thread::spawn(move || {
-                let r = github::latest(&def.releases, |r| system::pick_asset(&def, r).is_some());
+                let r = latest(ops.as_ref(), &def);
                 let _ = tx.send(Msg::Latest(def.id, r));
                 c.request_repaint();
             });
@@ -244,12 +262,11 @@ impl Launcher {
     fn detect(&mut self, ctx: &egui::Context) {
         self.last_detect = Instant::now();
         let defs: Vec<AppDef> = self.cards.iter().map(|c| c.def.clone()).collect();
-        let (tx, c) = (self.tx.clone(), ctx.clone());
+        let (tx, c, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
         std::thread::spawn(move || {
             for def in defs {
-                let inst = system::installed(&def);
-                let running = inst.as_ref().is_some_and(|i| system::is_running(&def, i));
-                let _ = tx.send(Msg::Detected(def.id, inst, running));
+                let found = ops.look(&def);
+                let _ = tx.send(Msg::Detected(def.id, found));
             }
             c.request_repaint();
         });
@@ -274,10 +291,10 @@ impl Launcher {
                         self.refresh(ctx);
                     }
                 }
-                Msg::Detected(id, inst, running) => {
+                Msg::Detected(id, found) => {
                     if let Some(c) = self.card_mut(&id) {
-                        c.installed = inst;
-                        c.running = running;
+                        c.installed = found.installed;
+                        c.running = found.running;
                         c.detected = true;
                     }
                 }
@@ -293,33 +310,47 @@ impl Launcher {
                     }
                 }
                 Msg::Progress(id, d, t) => {
-                    if id == "showtime-suite" {
+                    if id == SELF_ID {
                         self.self_job = Some(Job::Download(d, t));
                     } else if let Some(c) = self.card_mut(&id) {
                         c.job = Some(Job::Download(d, t));
                     }
                 }
                 Msg::Installing(id) => {
-                    if id == "showtime-suite" {
+                    if id == SELF_ID {
                         self.self_job = Some(Job::Install);
                     } else if let Some(c) = self.card_mut(&id) {
                         c.job = Some(Job::Install);
                     }
                 }
                 Msg::Finished(id, r) => {
-                    if id == "showtime-suite" {
+                    let outcome = match &r {
+                        Ok(()) => Outcome::Updated,
+                        Err(InstallError::Running) => Outcome::Running,
+                        Err(InstallError::Failed(e)) => Outcome::Failed(e.clone()),
+                    };
+                    if id == SELF_ID {
                         self.self_job = None;
-                        self.self_error = r.err();
-                        continue;
-                    }
-                    if let Some(c) = self.card_mut(&id) {
+                        self.self_error = match &outcome {
+                            Outcome::Failed(e) => Some(e.clone()),
+                            _ => None,
+                        };
+                    } else if let Some(c) = self.card_mut(&id) {
                         c.job = None;
                         c.message = Some(match r {
                             Ok(()) => (format!("{} is installed.", c.def.name), false),
-                            Err(e) => (e, true),
+                            Err(InstallError::Running) => (
+                                format!(
+                                    "{} is running. Quit it first - a show may be going on.",
+                                    c.def.name
+                                ),
+                                true,
+                            ),
+                            Err(InstallError::Failed(e)) => (e, true),
                         });
                     }
                     self.detect(ctx);
+                    self.batch_finished(&id, outcome, ctx);
                 }
                 Msg::SelfLatest(r) => self.self_update = r,
                 Msg::Repos(list) => {
@@ -533,7 +564,7 @@ impl Launcher {
     }
 
     fn start_remove(&mut self, id: &str, ctx: &egui::Context) {
-        let tx = self.tx.clone();
+        let (tx, ops) = (self.tx.clone(), self.ops.clone());
         let Some(c) = self.card_mut(id) else { return };
         let Some(inst) = c.installed.clone() else {
             return;
@@ -542,87 +573,188 @@ impl Launcher {
         c.job = Some(Job::Remove);
         let (def, cx) = (c.def.clone(), ctx.clone());
         std::thread::spawn(move || {
-            let r = system::uninstall(&def, &inst);
+            let r = ops.uninstall(&def, &inst);
             let _ = tx.send(Msg::Removed(def.id.clone(), r));
             cx.request_repaint();
         });
     }
 
     fn start_install(&mut self, id: &str, ctx: &egui::Context) {
-        let tx = self.tx.clone();
-        let Some(c) = self.card_mut(id) else { return };
-        let Some(Ok(Some(rel))) = c.latest.clone() else {
+        let Some(c) = self.cards.iter().find(|c| c.def.id == id) else {
             return;
         };
-        let Some(asset) = system::pick_asset(&c.def, &rel).cloned() else {
+        let Some(Ok(Some(release))) = c.latest.clone() else {
             return;
         };
-        c.job = Some(Job::Download(0, asset.size));
-        c.message = None;
-        let (def, cx) = (c.def.clone(), ctx.clone());
+        let Some(asset) = system::pick_asset(&c.def, &release).cloned() else {
+            return;
+        };
+        let def = c.def.clone();
+        self.spawn_install(
+            Item {
+                def,
+                release,
+                asset,
+            },
+            ctx,
+        );
+    }
+
+    /// Download and install on a worker thread, which reports back.
+    fn spawn_install(&mut self, item: Item, ctx: &egui::Context) {
+        let Item {
+            def,
+            release,
+            asset,
+        } = item;
+        let job = Some(Job::Download(0, asset.size));
+        if def.id == SELF_ID {
+            self.self_job = job;
+            self.self_error = None;
+        } else if let Some(c) = self.card_mut(&def.id) {
+            c.job = job;
+            c.message = None;
+        }
+        let (tx, cx, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
         std::thread::spawn(move || {
-            let id = def.id.clone();
-            let tx2 = tx.clone();
-            let cx2 = cx.clone();
-            let progress = move |d, t| {
-                let _ = tx2.send(Msg::Progress(id.clone(), d, t));
-                cx2.request_repaint();
+            let send = |m: Msg| {
+                let _ = tx.send(m);
+                cx.request_repaint();
             };
-            let result = github::download(&asset, &crate::paths::download_dir(), &progress)
-                .and_then(|file| {
-                    let _ = tx.send(Msg::Installing(def.id.clone()));
-                    cx.request_repaint();
-                    let r = system::install(&def, &file, &rel.version);
-                    let _ = std::fs::remove_file(&file);
-                    r
+            let progress = |d, t| send(Msg::Progress(def.id.clone(), d, t));
+            let installing = || send(Msg::Installing(def.id.clone()));
+            let r = if def.id == SELF_ID {
+                let r = ops.download(&asset, &progress).and_then(|file| {
+                    installing();
+                    ops.install_self(&def, &file, &release.version)
                 });
-            let _ = tx.send(Msg::Finished(def.id.clone(), result));
-            cx.request_repaint();
+                if r.is_ok() {
+                    // The new version takes over: quit (it was started already).
+                    ops.quit();
+                }
+                r.map_err(InstallError::Failed)
+            } else {
+                ops::install_release(ops.as_ref(), &def, &release, &asset, &progress, &installing)
+            };
+            send(Msg::Finished(def.id.clone(), r));
         });
     }
 
     fn start_self_update(&mut self, ctx: &egui::Context) {
-        let Some(rel) = self.self_update.clone() else {
+        let Some(release) = self.self_update.clone() else {
             return;
         };
-        let me = self_def();
-        let Some(asset) = system::pick_asset(&me, &rel).cloned() else {
-            system::open_url(&rel.page);
+        let def = self_def();
+        let Some(asset) = system::pick_asset(&def, &release).cloned() else {
+            system::open_url(&release.page);
             return;
         };
-        self.self_job = Some(Job::Download(0, asset.size));
-        self.self_error = None;
-        let (tx, cx) = (self.tx.clone(), ctx.clone());
-        std::thread::spawn(move || {
-            let tx2 = tx.clone();
-            let cx2 = cx.clone();
-            let progress = move |d, t| {
-                let _ = tx2.send(Msg::Progress("showtime-suite".into(), d, t));
-                cx2.request_repaint();
-            };
-            let r = github::download(&asset, &crate::paths::download_dir(), &progress).and_then(
-                |file| {
-                    let _ = tx.send(Msg::Installing("showtime-suite".into()));
-                    cx.request_repaint();
-                    self_install(&me, &file, &rel.version)
-                },
-            );
-            match r {
-                // The new version takes over: quit (it was started already).
-                Ok(()) => std::process::exit(0),
-                Err(e) => {
-                    let _ = tx.send(Msg::Finished("showtime-suite".into(), Err(e)));
-                    cx.request_repaint();
-                }
-            }
-        });
+        self.spawn_install(
+            Item {
+                def,
+                release,
+                asset,
+            },
+            ctx,
+        );
     }
+
+    /// Something is being downloaded, installed or removed.
+    fn busy(&self) -> bool {
+        self.batch.is_some()
+            || self.self_job.is_some()
+            || self.cards.iter().any(|c| c.job.is_some())
+    }
+
+    /// What "Update all" would do: every app with an update, Showtime Suite last.
+    fn updates(&self) -> Vec<Item> {
+        let apps = self.cards.iter().filter(|c| has_update(c)).filter_map(|c| {
+            let Some(Ok(Some(r))) = &c.latest else {
+                return None;
+            };
+            Some((c.def.clone(), r.clone()))
+        });
+        let me = self.self_update.iter().map(|r| (self_def(), r.clone()));
+        apps.chain(me)
+            .filter_map(|(def, release)| {
+                let asset = system::pick_asset(&def, &release)?.clone();
+                Some(Item {
+                    def,
+                    release,
+                    asset,
+                })
+            })
+            .collect()
+    }
+
+    fn start_update_all(&mut self, ctx: &egui::Context) {
+        let items = self.updates();
+        if items.is_empty() || self.busy() {
+            return;
+        }
+        self.summary.clear();
+        for c in &mut self.cards {
+            c.message = None;
+            c.confirm_remove = false;
+        }
+        self.batch = Some(Batch::new(items));
+        self.batch_step(ctx);
+    }
+
+    /// Start the update whose turn it is, or end with the summary.
+    fn batch_step(&mut self, ctx: &egui::Context) {
+        let Some(b) = &self.batch else { return };
+        match b.current().cloned() {
+            Some(item) => {
+                if item.def.id == SELF_ID {
+                    // This process ends with it: the new one shows the summary.
+                    self.settings.pending = Some(Pending {
+                        lines: b.lines.clone(),
+                        version: item.release.version.clone(),
+                    });
+                    self.settings.save();
+                }
+                self.spawn_install(item, ctx);
+            }
+            None => self.summary = self.batch.take().map(|b| b.lines).unwrap_or_default(),
+        }
+    }
+
+    /// An install ended: if it was the one "Update all" waits for, go on.
+    fn batch_finished(&mut self, id: &str, outcome: Outcome, ctx: &egui::Context) {
+        let Some(b) = &mut self.batch else { return };
+        if b.current().is_none_or(|i| i.def.id != id) {
+            return;
+        }
+        b.finish(outcome);
+        if id == SELF_ID {
+            self.settings.pending = None;
+            self.settings.save();
+        }
+        self.batch_step(ctx);
+    }
+
+    /// "Update all" ended with a new Showtime Suite: this one tells how it went.
+    fn take_pending(&mut self) {
+        if let Some(p) = self.settings.pending.take() {
+            self.summary = p.lines(env!("CARGO_PKG_VERSION"));
+            self.settings.save();
+        }
+    }
+}
+
+/// The newest release of an app that has a file for this system.
+fn latest(ops: &dyn Ops, def: &AppDef) -> Result<Option<Release>, String> {
+    let all = ops.releases(&def.releases, 20)?;
+    Ok(github::newest(&all, |r| {
+        system::pick_asset(def, r).is_some()
+    }))
 }
 
 /// Showtime Suite in its own releases (for self-update).
 fn self_def() -> AppDef {
     AppDef {
-        id: "showtime-suite".into(),
+        id: SELF_ID.into(),
         name: "Showtime Suite".into(),
         tagline: String::new(),
         color: String::new(),
@@ -649,37 +781,6 @@ fn self_def() -> AppDef {
             install_macos: Some("bash install-mac.sh".into()),
             install_linux: Some("./install.sh".into()),
         }),
-    }
-}
-
-/// Install a new Showtime Suite over this one and start it.
-fn self_install(me: &AppDef, file: &std::path::Path, version: &str) -> Result<(), String> {
-    if cfg!(target_os = "windows") {
-        // The installer replaces the running program; it closes this one.
-        std::process::Command::new(file)
-            .args([
-                "/SILENT",
-                "/SUPPRESSMSGBOXES",
-                "/NORESTART",
-                "/CURRENTUSER",
-                "/CLOSEAPPLICATIONS",
-            ])
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| format!("Could not run the installer: {e}"))
-    } else {
-        system::install_files(me, file, version)?;
-        if let Some(inst) = system::installed(me) {
-            // Started after this process has quit.
-            let path = inst.path.display().to_string();
-            let cmd = if cfg!(target_os = "macos") {
-                format!("sleep 1; open -n \"{path}\"")
-            } else {
-                format!("sleep 1; \"{path}\" &")
-            };
-            let _ = std::process::Command::new("sh").args(["-c", &cmd]).spawn();
-        }
-        Ok(())
     }
 }
 
@@ -720,9 +821,7 @@ impl eframe::App for Launcher {
         let ctx = ui.ctx().clone();
         self.drain(&ctx);
         // Running / installed state changes outside Showtime Suite: look again.
-        if self.last_detect.elapsed() > Duration::from_secs(4)
-            && self.cards.iter().all(|c| c.job.is_none())
-        {
+        if self.last_detect.elapsed() > Duration::from_secs(4) && !self.busy() {
             self.detect(&ctx);
         }
         ctx.request_repaint_after(Duration::from_secs(2));
@@ -741,6 +840,9 @@ impl eframe::App for Launcher {
         let mut actions: Vec<(String, Action)> = Vec::new();
         let mut dev_actions: Vec<DevAction> = Vec::new();
         let mut self_go = false;
+        let mut batch_go = None;
+        let updates = self.updates();
+        let busy = self.busy();
         let dev_on = self.settings.dev_mode && dev::available();
         if dev_on
             && self
@@ -753,8 +855,9 @@ impl eframe::App for Launcher {
         ui.scope_builder(egui::UiBuilder::new().max_rect(body), |ui| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 Frame::new().inner_margin(Margin { left: 28, right: 28, top: 4, bottom: 20 }).show(ui, |ui| {
+                    batch_go = batch_bar(ui, self.batch.as_ref(), &self.summary, &updates, busy, self.self_job);
                     // A newer Showtime Suite.
-                    if let Some(r) = self.self_update.clone() {
+                    if let Some(r) = self.self_update.clone().filter(|_| self.batch.is_none()) {
                         self_go = self_update_bar(ui, &r, self.self_job, self.self_error.as_deref());
                         ui.add_space(sp::M);
                     }
@@ -775,7 +878,7 @@ impl eframe::App for Launcher {
                             for c in row {
                                 ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.set_width(w);
-                                    let (a, h) = tile(ui, c, if c.notes_open { 0.0 } else { height });
+                                    let (a, h) = tile(ui, c, if c.notes_open { 0.0 } else { height }, self.batch.as_ref());
                                     // Open release notes make only their own tile longer.
                                     if !c.notes_open {
                                         highest = highest.max(h);
@@ -806,6 +909,16 @@ impl eframe::App for Launcher {
                 });
             });
         });
+        match batch_go {
+            Some(BatchAction::Start) => self.start_update_all(&ctx),
+            Some(BatchAction::Stop) => {
+                if let Some(b) = &mut self.batch {
+                    b.stop();
+                }
+            }
+            Some(BatchAction::Close) => self.summary.clear(),
+            None => {}
+        }
         if self_go {
             self.start_self_update(&ctx);
         }
@@ -816,9 +929,10 @@ impl eframe::App for Launcher {
             match a {
                 Action::Install => self.start_install(&id, &ctx),
                 Action::Open => {
+                    let ops = self.ops.clone();
                     if let Some(c) = self.card_mut(&id) {
                         if let Some(inst) = c.installed.clone() {
-                            c.message = system::launch(&inst).err().map(|e| (e, true));
+                            c.message = ops.launch(&c.def, &inst).err().map(|e| (e, true));
                         }
                     }
                 }
@@ -976,6 +1090,125 @@ fn gradient(p: &egui::Painter, rect: Rect, [a, b]: [Color32; 2], across: bool) {
     p.add(Shape::mesh(m));
 }
 
+/// What the bar of "Update all" asks for.
+enum BatchAction {
+    Start,
+    Stop,
+    Close,
+}
+
+/// "Update all": the offer (two updates or more), the run with a way to stop it, and the summary.
+fn batch_bar(
+    ui: &mut egui::Ui,
+    batch: Option<&Batch>,
+    summary: &[Line],
+    updates: &[Item],
+    busy: bool,
+    self_job: Option<Job>,
+) -> Option<BatchAction> {
+    let mut action = None;
+    let button = |t| ui_kit::secondary(t).min_size(vec2(0.0, ui_kit::BUTTON_H));
+    if let Some(b) = batch {
+        let name = b.current().map_or("", |i| i.def.name.as_str());
+        ui_kit::banner(c::ACTIVE).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui_kit::status(
+                    ui,
+                    Status::Active,
+                    &format!("Updating {name} ({})", b.place()),
+                    ts::BODY,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if b.stopping() {
+                        ui_kit::line(ui, ui_kit::meta("Stops after this one"));
+                    } else if b.lines.len() + 1 < b.total()
+                        && ui
+                            .add(button("Stop"))
+                            .on_hover_text("Finishes this update, then starts no more")
+                            .clicked()
+                    {
+                        action = Some(BatchAction::Stop);
+                    }
+                });
+            });
+            match self_job {
+                Some(Job::Download(d, t)) => {
+                    let f = if t > 0 { d as f32 / t as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(f));
+                }
+                Some(_) => {
+                    ui.label("Installing, then Showtime Suite starts again.");
+                }
+                None => {}
+            }
+        });
+        ui.add_space(sp::M);
+        return action;
+    }
+    if !summary.is_empty() {
+        let good = summary.iter().all(|l| l.outcome == Outcome::Updated);
+        let (status, color) = if good {
+            (Status::Ok, c::OK)
+        } else {
+            (Status::Warn, c::WARN)
+        };
+        ui_kit::banner(color).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui_kit::status(ui, status, &batch::title(summary), ts::BODY);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(button("Close")).clicked() {
+                        action = Some(BatchAction::Close);
+                    }
+                });
+            });
+            for l in summary {
+                let color = match l.outcome {
+                    Outcome::Updated => c::TEXT2,
+                    Outcome::Failed(_) => c::ERROR,
+                    _ => c::WARN,
+                };
+                ui.add(
+                    egui::Label::new(RichText::new(l.text()).size(ts::META).color(color)).wrap(),
+                );
+            }
+        });
+        ui.add_space(sp::M);
+    }
+    if updates.len() >= 2 {
+        ui_kit::banner(c::WARN).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui_kit::status(
+                    ui,
+                    Status::Warn,
+                    &format!("{} updates", updates.len()),
+                    ts::BODY,
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let b =
+                        ui_kit::primary("Update all", BRAND).min_size(vec2(0.0, ui_kit::BUTTON_H));
+                    if ui
+                        .add_enabled(!busy, b)
+                        .on_hover_text("One after another. A running app is skipped.")
+                        .clicked()
+                    {
+                        action = Some(BatchAction::Start);
+                    }
+                });
+            });
+            let names: Vec<String> = updates
+                .iter()
+                .map(|i| format!("{} {}", i.def.name, i.release.version))
+                .collect();
+            ui.add(egui::Label::new(ui_kit::meta(names.join(" · "))).wrap());
+        });
+        ui.add_space(sp::M);
+    }
+    action
+}
+
 /// "Showtime Suite x is available" with its button or progress. Returns whether to update now.
 fn self_update_bar(ui: &mut egui::Ui, r: &Release, job: Option<Job>, error: Option<&str>) -> bool {
     let mut go = false;
@@ -1031,6 +1264,15 @@ fn primary_button(text: &str, accent: Color32) -> egui::Button<'_> {
     .min_size(vec2(104.0, ui_kit::BUTTON_H))
 }
 
+/// Why an app can't be replaced or removed right now.
+fn blocked(c: &Card) -> String {
+    if c.running {
+        format!("Quit {} first - it is running.", c.def.name)
+    } else {
+        "Wait until \"Update all\" is through.".into()
+    }
+}
+
 fn has_update(c: &Card) -> bool {
     match (
         c.installed.as_ref().and_then(|i| i.version.as_deref()),
@@ -1053,7 +1295,12 @@ fn texture_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
 
 /// One app as a tile: icon and name with its state, what it does, the version line and what can be
 /// done. Flat, with the app's colour as a line on the left. Returns what the user asked for.
-fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32) {
+fn tile(
+    ui: &mut egui::Ui,
+    card: &Card,
+    row_height: f32,
+    batch: Option<&Batch>,
+) -> (Option<Action>, f32) {
     use ui_kit::c as k;
     let accent = catalog::parse_color(&card.def.color)
         .map(|[r, g, b]| Color32::from_rgb(r, g, b))
@@ -1066,6 +1313,7 @@ fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32
     let asset = release.and_then(|r| system::pick_asset(&card.def, r));
     let installed_version = card.installed.as_ref().and_then(|i| i.version.clone());
     let update = has_update(card);
+    let waits = batch.is_some_and(|b| b.waits(&card.def.id));
     let mut action = None;
     let inner = ui_kit::card().inner_margin(Margin { left: 19, right: 16, top: 16, bottom: 12 }).show(ui, |ui| {
         ui.set_width(ui.available_width());
@@ -1105,7 +1353,11 @@ fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32
                 ui.add(egui::Label::new(RichText::new(&card.def.tagline).color(k::TEXT2)).wrap());
             }
         });
-        let (status, color) = status_line(card, supported, release, update, &installed_version);
+        let (status, color) = if waits {
+            ("Waiting for its update".to_string(), MUTED)
+        } else {
+            status_line(card, supported, release, update, &installed_version)
+        };
         ui_kit::line(ui, RichText::new(status).size(ts::META).color(color));
         ui.add_space(sp::S);
         ui.horizontal(|ui| match card.job {
@@ -1138,8 +1390,8 @@ fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32
                 if card.installed.is_some() {
                     if update && asset.is_some() {
                         let b = ui
-                            .add_enabled(!card.running, primary_button(&format!("Update to {}", release.map_or("", |r| r.version.as_str())), accent))
-                            .on_disabled_hover_text(format!("Quit {} first - it is running.", card.def.name));
+                            .add_enabled(!card.running && batch.is_none(), primary_button(&format!("Update to {}", release.map_or("", |r| r.version.as_str())), accent))
+                            .on_disabled_hover_text(blocked(card));
                         if b.clicked() {
                             action = Some(Action::Install);
                         }
@@ -1149,7 +1401,7 @@ fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32
                     } else if ui.add(primary_button("Open", accent)).clicked() {
                         action = Some(Action::Open);
                     }
-                } else if supported && asset.is_some() && ui.add(primary_button("Install", accent)).clicked() {
+                } else if supported && asset.is_some() && ui.add_enabled(batch.is_none(), primary_button("Install", accent)).on_disabled_hover_text(blocked(card)).clicked() {
                     action = Some(Action::Install);
                 }
             }
@@ -1168,10 +1420,10 @@ fn tile(ui: &mut egui::Ui, card: &Card, row_height: f32) -> (Option<Action>, f32
                 if let Some(inst) = &card.installed {
                     let removable = system::removable(&card.def, inst);
                     let b = ui
-                        .add_enabled(removable && !card.running, ui_kit::ghost("Remove…"))
+                        .add_enabled(removable && !card.running && batch.is_none(), ui_kit::ghost("Remove…"))
                         .on_hover_text("Uninstall it from this computer")
-                        .on_disabled_hover_text(if card.running {
-                            format!("Quit {} first - it is running.", card.def.name)
+                        .on_disabled_hover_text(if removable {
+                            blocked(card)
                         } else {
                             format!("Installed by the system ({}) - remove it with the package manager.", inst.path.display())
                         });

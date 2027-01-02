@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- **Update all:** with two updates or more (Showtime Suite counts) one button installs them one after another,
+  Showtime Suite itself last. A running app is skipped, a failed update does not stop the others, and "Stop" ends it
+  between two apps. A summary says what came of each app, also after Showtime Suite restarted itself.
+- **Linux:** an app opened from Showtime Suite no longer counts as running after it was quit.
+
 ## 1.1.3
 
 - New app in the list: Trace draws the signal paths of a show, follows a signal and plays through failures.

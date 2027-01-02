@@ -284,9 +284,12 @@ pub fn launch(inst: &Installed) -> Result<(), String> {
         }
         c
     };
-    cmd.spawn()
-        .map(|_| ())
-        .map_err(|e| format!("Could not start it: {e}"))
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Could not start it: {e}"))?;
+    // Collect it when it ends: on Linux it would count as running until then.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// Open a web page in the browser.
@@ -365,6 +368,37 @@ pub fn install_files(app: &AppDef, file: &Path, version: &str) -> Result<(), Str
     {
         let _ = (app, file, version);
         Err("not supported on this system".into())
+    }
+}
+
+/// Install a new Showtime Suite over this one and start it.
+pub fn self_install(me: &AppDef, file: &Path, version: &str) -> Result<(), String> {
+    if cfg!(target_os = "windows") {
+        // The installer replaces the running program; it closes this one.
+        Command::new(file)
+            .args([
+                "/SILENT",
+                "/SUPPRESSMSGBOXES",
+                "/NORESTART",
+                "/CURRENTUSER",
+                "/CLOSEAPPLICATIONS",
+            ])
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| format!("Could not run the installer: {e}"))
+    } else {
+        install_files(me, file, version)?;
+        if let Some(inst) = installed(me) {
+            // Started after this process has quit.
+            let path = inst.path.display().to_string();
+            let cmd = if cfg!(target_os = "macos") {
+                format!("sleep 1; open -n \"{path}\"")
+            } else {
+                format!("sleep 1; \"{path}\" &")
+            };
+            let _ = Command::new("sh").args(["-c", &cmd]).spawn();
+        }
+        Ok(())
     }
 }
 
@@ -845,6 +879,27 @@ mod tests {
         // No usable packaged entry: a plain one.
         let e = menu_entry(Some("junk"), "Lantern", "t", Path::new("/x/lantern"), "");
         assert!(e.starts_with("[Desktop Entry]") && e.contains("Name=Lantern"));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_app_that_was_opened_here_and_ended_does_not_count_as_running() {
+        let dir = std::env::temp_dir().join(format!("sh-launch-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("suite-ends");
+        std::fs::copy("/bin/true", &path).unwrap();
+        let inst = Installed {
+            version: None,
+            path,
+        };
+        let app = crate::catalog::Catalog::built_in().apps[0].clone();
+        launch(&inst).unwrap();
+        let start = std::time::Instant::now();
+        while is_running(&app, &inst) {
+            assert!(start.elapsed().as_secs() < 10, "still counts as running");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[cfg(target_os = "linux")]

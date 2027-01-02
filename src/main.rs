@@ -3,10 +3,12 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod batch;
 mod catalog;
 mod dev;
 mod github;
 mod migrate;
+mod ops;
 mod paths;
 mod stage;
 mod system;

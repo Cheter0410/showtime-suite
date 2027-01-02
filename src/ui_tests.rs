@@ -5,9 +5,9 @@ use super::*;
 use egui_kittest::kittest::Queryable;
 use egui_kittest::Harness;
 
-fn release(def: &AppDef, version: &str) -> Release {
-    // A download that fits this computer, so Install / Update are offered.
-    let name = if cfg!(target_os = "macos") {
+/// A download that fits this computer, so Install / Update are offered.
+pub fn file_name(def: &AppDef, version: &str) -> String {
+    if cfg!(target_os = "macos") {
         format!("{}-{version}.dmg", def.id)
     } else if cfg!(target_os = "windows") {
         let w = def
@@ -25,13 +25,16 @@ fn release(def: &AppDef, version: &str) -> Release {
                 .map(|l| l.asset_suffix.clone())
                 .unwrap_or_default()
         )
-    };
+    }
+}
+
+fn release(def: &AppDef, version: &str) -> Release {
     Release {
         version: version.into(),
         notes: "- Start screen and setup wizard.\n- Fixes.".into(),
         page: String::new(),
         assets: vec![github::Asset {
-            name,
+            name: file_name(def, version),
             url: String::new(),
             size: 48_000_000,
             sha256: None,
@@ -86,7 +89,7 @@ fn launcher_scaled(size: [f32; 2], scale: f32, dev_mode: bool) -> Harness<'stati
     h
 }
 
-fn shot(h: &mut Harness<'static, Launcher>, name: &str) {
+pub fn shot(h: &mut Harness<'static, Launcher>, name: &str) {
     let Some(dir) = std::env::var_os("SUITE_SHOTS").map(PathBuf::from) else {
         return;
     };
