@@ -89,7 +89,8 @@ pub fn install_release(
     progress: &dyn Fn(u64, u64),
     installing: &dyn Fn(),
 ) -> Result<(), InstallError> {
-    if ops.look(app).running {
+    let before = ops.look(app);
+    if before.running {
         return Err(InstallError::Running);
     }
     let file = ops
@@ -103,5 +104,16 @@ pub fn install_release(
             .map_err(InstallError::Failed)
     };
     let _ = std::fs::remove_file(&file);
-    r
+    r?;
+    // Going back: an installer may refuse an older version without an error.
+    let version = |f: Found| f.installed.and_then(|i| i.version);
+    if let Some(old) = version(before) {
+        if github::is_newer(&old, &rel.version) && version(ops.look(app)).as_ref() == Some(&old) {
+            return Err(InstallError::Failed(format!(
+                "{old} is still installed: the installer of {} did not replace it. Remove {} here (settings and files stay), then choose the version again.",
+                rel.version, app.name
+            )));
+        }
+    }
+    Ok(())
 }

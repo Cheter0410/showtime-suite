@@ -33,6 +33,7 @@ fn release(def: &AppDef, version: &str) -> Release {
         version: version.into(),
         notes: "- Start screen and setup wizard.\n- Fixes.".into(),
         page: String::new(),
+        date: "2026-12-27".into(),
         assets: vec![github::Asset {
             name: file_name(def, version),
             url: String::new(),

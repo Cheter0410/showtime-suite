@@ -52,6 +52,8 @@ enum Msg {
     Catalog(Catalog),
     Detected(String, Found),
     Latest(String, Result<Option<Release>, String>),
+    /// The releases of an app that have a file for this system, newest first.
+    Versions(String, Result<Vec<Release>, String>),
     Icon(String, Vec<u8>),
     Progress(String, u64, u64),
     Installing(String),
@@ -81,9 +83,33 @@ struct Card {
     job: Option<Job>,
     message: Option<(String, bool)>,
     notes_open: bool,
+    /// The list of versions, when it is open.
+    versions: Option<Versions>,
+    /// The version not to offer: the user went back to an older one.
+    held: Option<String>,
+    /// What is held back once the running install is through.
+    hold_next: Option<String>,
     /// "Remove from this computer?" is being asked.
     confirm_remove: bool,
     icon: Option<egui::TextureHandle>,
+}
+
+/// "Earlier versions…" on a card.
+#[derive(Default)]
+struct Versions {
+    /// None while GitHub is asked.
+    list: Option<Result<Vec<Release>, String>>,
+    /// The version whose notes are shown.
+    notes: Option<String>,
+    /// The version asked about before it is installed.
+    ask: Option<String>,
+}
+
+impl Card {
+    /// Shows something that makes only its own tile longer.
+    fn unfolded(&self) -> bool {
+        self.notes_open || self.versions.is_some()
+    }
 }
 
 pub struct Launcher {
@@ -232,12 +258,16 @@ impl Launcher {
                         job: None,
                         message: None,
                         notes_open: false,
+                        versions: None,
+                        held: None,
+                        hold_next: None,
                         confirm_remove: false,
                         icon,
                     }
                 }
             };
-            self.cards.push(card);
+            let held = self.settings.held.get(&card.def.id).cloned();
+            self.cards.push(Card { held, ..card });
         }
     }
 
@@ -303,6 +333,11 @@ impl Launcher {
                         c.latest = Some(r);
                     }
                 }
+                Msg::Versions(id, r) => {
+                    if let Some(v) = self.card_mut(&id).and_then(|c| c.versions.as_mut()) {
+                        v.list = Some(r);
+                    }
+                }
                 Msg::Icon(id, bytes) => {
                     let t = texture(ctx, &id, &bytes);
                     if let Some(c) = self.card_mut(&id) {
@@ -348,6 +383,10 @@ impl Launcher {
                             ),
                             Err(InstallError::Failed(e)) => (e, true),
                         });
+                    }
+                    if outcome == Outcome::Updated {
+                        let hold = self.card_mut(&id).and_then(|c| c.hold_next.take());
+                        self.hold(&id, hold);
                     }
                     self.detect(ctx);
                     self.batch_finished(&id, outcome, ctx);
@@ -591,6 +630,7 @@ impl Launcher {
         };
         let def = c.def.clone();
         self.spawn_install(
+            None,
             Item {
                 def,
                 release,
@@ -600,8 +640,72 @@ impl Launcher {
         );
     }
 
-    /// Download and install on a worker thread, which reports back.
-    fn spawn_install(&mut self, item: Item, ctx: &egui::Context) {
+    /// Show or close the list of versions; GitHub is asked each time it opens.
+    fn show_versions(&mut self, id: &str, ctx: &egui::Context) {
+        let (tx, cx, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
+        let Some(c) = self.card_mut(id) else { return };
+        if c.versions.take().is_some() {
+            return;
+        }
+        c.versions = Some(Versions::default());
+        c.notes_open = false;
+        c.message = None;
+        let def = c.def.clone();
+        std::thread::spawn(move || {
+            let r = ops
+                .releases(&def.releases, 100)
+                .map(|all| github::usable(all, |r| system::pick_asset(&def, r).is_some()));
+            let _ = tx.send(Msg::Versions(def.id, r));
+            cx.request_repaint();
+        });
+    }
+
+    /// Install the version chosen in the list, the same way as an update. A newer one there is is
+    /// held back afterwards.
+    fn install_version(&mut self, id: &str, version: &str, ctx: &egui::Context) {
+        let Some(c) = self.card_mut(id) else { return };
+        let Some(Ok(list)) = c.versions.take().and_then(|v| v.list) else {
+            return;
+        };
+        let Some(release) = list.iter().find(|r| r.version == version).cloned() else {
+            return;
+        };
+        let Some(asset) = system::pick_asset(&c.def, &release).cloned() else {
+            return;
+        };
+        let hold = list
+            .first()
+            .map(|r| r.version.clone())
+            .filter(|v| github::is_newer(v, version));
+        let def = c.def.clone();
+        self.spawn_install(
+            hold,
+            Item {
+                def,
+                release,
+                asset,
+            },
+            ctx,
+        );
+    }
+
+    /// Hold a version of an app back, or offer it again (`None`).
+    fn hold(&mut self, id: &str, version: Option<String>) {
+        if let Some(c) = self.card_mut(id) {
+            c.held.clone_from(&version);
+        }
+        let changed = match version {
+            Some(v) => self.settings.held.insert(id.to_string(), v.clone()) != Some(v),
+            None => self.settings.held.remove(id).is_some(),
+        };
+        if changed {
+            self.settings.save();
+        }
+    }
+
+    /// Download and install on a worker thread, which reports back. `hold` is the version not to
+    /// offer once that worked.
+    fn spawn_install(&mut self, hold: Option<String>, item: Item, ctx: &egui::Context) {
         let Item {
             def,
             release,
@@ -614,6 +718,8 @@ impl Launcher {
         } else if let Some(c) = self.card_mut(&def.id) {
             c.job = job;
             c.message = None;
+            c.versions = None;
+            c.hold_next = hold;
         }
         let (tx, cx, ops) = (self.tx.clone(), ctx.clone(), self.ops.clone());
         std::thread::spawn(move || {
@@ -650,6 +756,7 @@ impl Launcher {
             return;
         };
         self.spawn_install(
+            None,
             Item {
                 def,
                 release,
@@ -714,7 +821,7 @@ impl Launcher {
                     });
                     self.settings.save();
                 }
-                self.spawn_install(item, ctx);
+                self.spawn_install(None, item, ctx);
             }
             None => self.summary = self.batch.take().map(|b| b.lines).unwrap_or_default(),
         }
@@ -811,6 +918,15 @@ enum Action {
     Open,
     Notes,
     Page(String),
+    /// Show / hide the list of versions.
+    Versions,
+    /// Show / hide the notes of a version in the list.
+    VersionNotes(String),
+    /// Ask before installing a version from the list (`None`: back to the list).
+    AskVersion(Option<String>),
+    InstallVersion(String),
+    /// Offer the version that is held back again.
+    Offer,
     /// Show / hide the "remove?" question.
     AskRemove(bool),
     Remove,
@@ -878,9 +994,9 @@ impl eframe::App for Launcher {
                             for c in row {
                                 ui.allocate_ui_with_layout(vec2(w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
                                     ui.set_width(w);
-                                    let (a, h) = tile(ui, c, if c.notes_open { 0.0 } else { height }, self.batch.as_ref());
-                                    // Open release notes make only their own tile longer.
-                                    if !c.notes_open {
+                                    let (a, h) = tile(ui, c, if c.unfolded() { 0.0 } else { height }, self.batch.as_ref());
+                                    // Open notes and versions make only their own tile longer.
+                                    if !c.unfolded() {
                                         highest = highest.max(h);
                                     }
                                     if let Some(a) = a {
@@ -939,12 +1055,27 @@ impl eframe::App for Launcher {
                 Action::Notes => {
                     if let Some(c) = self.card_mut(&id) {
                         c.notes_open = !c.notes_open;
+                        c.versions = None;
                     }
                 }
+                Action::Versions => self.show_versions(&id, &ctx),
+                Action::VersionNotes(v) => {
+                    if let Some(l) = self.card_mut(&id).and_then(|c| c.versions.as_mut()) {
+                        l.notes = (l.notes.as_ref() != Some(&v)).then_some(v);
+                    }
+                }
+                Action::AskVersion(v) => {
+                    if let Some(l) = self.card_mut(&id).and_then(|c| c.versions.as_mut()) {
+                        l.ask = v;
+                    }
+                }
+                Action::InstallVersion(v) => self.install_version(&id, &v, &ctx),
+                Action::Offer => self.hold(&id, None),
                 Action::Page(url) => system::open_url(&url),
                 Action::AskRemove(on) => {
                     if let Some(c) = self.card_mut(&id) {
                         c.confirm_remove = on;
+                        c.versions = None;
                         c.message = None;
                     }
                 }
@@ -1273,14 +1404,25 @@ fn blocked(c: &Card) -> String {
     }
 }
 
-fn has_update(c: &Card) -> bool {
+/// The newest release, when the installed version is older.
+fn newer(c: &Card) -> Option<&Release> {
     match (
         c.installed.as_ref().and_then(|i| i.version.as_deref()),
         &c.latest,
     ) {
-        (Some(v), Some(Ok(Some(r)))) => github::is_newer(&r.version, v),
-        _ => false,
+        (Some(v), Some(Ok(Some(r)))) => github::is_newer(&r.version, v).then_some(r),
+        _ => None,
     }
+}
+
+/// The newer version the user does not want for now. One that is newer still is offered.
+fn held_back(c: &Card) -> Option<&str> {
+    let (r, held) = (newer(c)?, c.held.as_ref()?);
+    (!github::is_newer(&r.version, held)).then_some(r.version.as_str())
+}
+
+fn has_update(c: &Card) -> bool {
+    newer(c).is_some() && held_back(c).is_none()
 }
 
 fn texture_logo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
@@ -1406,6 +1548,16 @@ fn tile(
                 }
             }
         });
+        if let Some(v) = held_back(card).filter(|_| card.job.is_none() && !card.confirm_remove) {
+            ui.add_space(sp::XS);
+            if ui
+                .add(ui_kit::ghost(&format!("Offer {v} again")))
+                .on_hover_text("You went back to an older version, so this one is held back")
+                .clicked()
+            {
+                action = Some(Action::Offer);
+            }
+        }
         if card.job.is_none() && !card.confirm_remove {
             ui.add_space(sp::XS);
             ui.horizontal(|ui| {
@@ -1415,6 +1567,13 @@ fn tile(
                     let b = egui::Button::new(RichText::new("What's new").size(ts::META).color(if card.notes_open { k::TEXT_STRONG } else { k::TEXT2 })).frame(false);
                     if ui.add(b).clicked() {
                         action = Some(Action::Notes);
+                    }
+                }
+                if supported && asset.is_some() {
+                    let color = if card.versions.is_some() { k::TEXT_STRONG } else { k::TEXT2 };
+                    let b = egui::Button::new(RichText::new("Earlier versions…").size(ts::META).color(color)).frame(false);
+                    if ui.add(b).clicked() {
+                        action = Some(Action::Versions);
                     }
                 }
                 if let Some(inst) = &card.installed {
@@ -1447,6 +1606,13 @@ fn tile(
             ui.add_space(sp::XS);
             ui.add(egui::Label::new(RichText::new(m).color(if *err { k::ERROR } else { k::OK })).wrap());
         }
+        if let Some(v) = card.versions.as_ref().filter(|_| card.job.is_none()) {
+            ui.add_space(sp::S);
+            ui_kit::separator(ui);
+            if let Some(a) = versions_panel(ui, card, v, accent, batch.is_some()) {
+                action = Some(a);
+            }
+        }
         if card.notes_open {
             if let Some(r) = release {
                 ui.add_space(sp::S);
@@ -1467,6 +1633,117 @@ fn tile(
         accent,
     );
     (action, r.height())
+}
+
+/// The list of versions in a tile, or the question before one is installed.
+fn versions_panel(
+    ui: &mut egui::Ui,
+    card: &Card,
+    v: &Versions,
+    accent: Color32,
+    batch: bool,
+) -> Option<Action> {
+    let mut action = None;
+    let list = match &v.list {
+        None => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Asking GitHub…");
+            });
+            return None;
+        }
+        Some(Err(e)) => {
+            ui.add(egui::Label::new(RichText::new(e).color(c::ERROR)).wrap());
+            return None;
+        }
+        Some(Ok(l)) => l,
+    };
+    let name = &card.def.name;
+    let have = card.installed.as_ref().and_then(|i| i.version.as_deref());
+    let free = !card.running && !batch;
+    if let Some(want) = &v.ask {
+        let mut text = match have {
+            Some(h) if github::is_newer(h, want) => format!(
+                "Go back from {name} {h} to {want}? Files saved with the newer version may not open in the older one."
+            ),
+            Some(h) => format!("Install {name} {want} over {h}?"),
+            None => format!(
+                "Install {name} {want}? Files saved with a newer version may not open in it."
+            ),
+        };
+        if let Some(n) = list.first().filter(|r| github::is_newer(&r.version, want)) {
+            text.push_str(&format!(
+                " {} is then held back here until you want it or a newer one appears. {name} itself may still offer it.",
+                n.version
+            ));
+        }
+        ui.add(egui::Label::new(RichText::new(text).color(c::WARN)).wrap());
+        ui.add_space(sp::XS);
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(free, primary_button(&format!("Install {want}"), accent))
+                .on_disabled_hover_text(blocked(card))
+                .clicked()
+            {
+                action = Some(Action::InstallVersion(want.clone()));
+            }
+            if ui
+                .add(ui_kit::secondary("Cancel").min_size(vec2(0.0, ui_kit::BUTTON_H)))
+                .clicked()
+            {
+                action = Some(Action::AskVersion(None));
+            }
+        });
+        return action;
+    }
+    if list.len() < 2 {
+        ui.add(egui::Label::new(ui_kit::hint("There is no other version for this system.")).wrap());
+    }
+    egui::ScrollArea::vertical()
+        .id_salt(("versions", &card.def.id))
+        .max_height(260.0)
+        .min_scrolled_height(260.0)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            for r in list {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.horizontal(|ui| {
+                            ui.label(ui_kit::strong(&r.version));
+                            ui.label(ui_kit::meta(github::nice_date(&r.date)));
+                        });
+                        if !r.notes.is_empty() {
+                            let open = v.notes.as_ref() == Some(&r.version);
+                            let b = ui_kit::ghost(if open { "Hide notes" } else { "What's new" });
+                            ui.spacing_mut().button_padding = vec2(0.0, 2.0);
+                            if ui.add(b).clicked() {
+                                action = Some(Action::VersionNotes(r.version.clone()));
+                            }
+                        }
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Room for the scroll bar.
+                        ui.add_space(sp::M);
+                        if have == Some(r.version.as_str()) {
+                            ui_kit::line(ui, ui_kit::meta("Installed"));
+                        } else if ui
+                            .add_enabled(free, ui_kit::secondary("Install"))
+                            .on_hover_text(format!("Install {name} {}", r.version))
+                            .on_disabled_hover_text(blocked(card))
+                            .clicked()
+                        {
+                            action = Some(Action::AskVersion(Some(r.version.clone())));
+                        }
+                    });
+                });
+                if v.notes.as_ref() == Some(&r.version) {
+                    ui.add(egui::Label::new(RichText::new(&r.notes).color(c::TEXT2)).wrap());
+                }
+                ui.add_space(sp::XS);
+            }
+        });
+    action
 }
 
 fn status_line(
@@ -1498,7 +1775,10 @@ fn status_line(
         ),
         (Some(_), _) => (
             match (installed_version, release) {
-                (Some(v), Some(_)) => format!("Installed {v} · up to date"),
+                (Some(v), Some(_)) => match held_back(c) {
+                    Some(new) => format!("Installed {v} · {new} held back"),
+                    None => format!("Installed {v} · up to date"),
+                },
                 (Some(v), None) => format!("Installed {v} · {latest}"),
                 (None, _) => format!("Installed · {latest}"),
             },

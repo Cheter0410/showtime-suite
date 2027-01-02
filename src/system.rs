@@ -404,7 +404,9 @@ pub fn self_install(me: &AppDef, file: &Path, version: &str) -> Result<(), Strin
 
 #[cfg(target_os = "macos")]
 fn install_dmg(dmg: &Path, bundle: &str) -> Result<(), String> {
-    let mount = std::env::temp_dir().join(format!("showtime-suite-{}", std::process::id()));
+    // One per app: two may be installed at the same time.
+    let mount =
+        std::env::temp_dir().join(format!("showtime-suite-{}-{bundle}", std::process::id()));
     std::fs::create_dir_all(&mount).map_err(|e| e.to_string())?;
     let ok = Command::new("hdiutil")
         .args(["attach", "-nobrowse", "-readonly", "-mountpoint"])
@@ -434,20 +436,7 @@ fn install_dmg(dmg: &Path, bundle: &str) -> Result<(), String> {
             d
         };
         folder_icon(&dest_dir);
-        let dest = dest_dir.join(bundle);
-        let fresh = dest_dir.join(format!(".{bundle}.new"));
-        let _ = std::fs::remove_dir_all(&fresh);
-        let st = Command::new("ditto")
-            .arg(&src)
-            .arg(&fresh)
-            .status()
-            .map_err(|e| e.to_string())?;
-        if !st.success() {
-            let _ = std::fs::remove_dir_all(&fresh);
-            return Err("Copying the app failed.".into());
-        }
-        let _ = std::fs::remove_dir_all(&dest);
-        std::fs::rename(&fresh, &dest).map_err(|e| e.to_string())?;
+        let dest = replace_bundle(&src, &dest_dir, bundle)?;
         let _ = Command::new("xattr")
             .args(["-dr", "com.apple.quarantine"])
             .arg(&dest)
@@ -466,6 +455,27 @@ fn install_dmg(dmg: &Path, bundle: &str) -> Result<(), String> {
         .status();
     let _ = std::fs::remove_dir(&mount);
     result
+}
+
+/// Copies the bundle `src` into `dest_dir` in place of the one there, newer or older: nothing of
+/// the replaced one stays.
+#[cfg(target_os = "macos")]
+fn replace_bundle(src: &Path, dest_dir: &Path, bundle: &str) -> Result<PathBuf, String> {
+    let dest = dest_dir.join(bundle);
+    let fresh = dest_dir.join(format!(".{bundle}.new"));
+    let _ = std::fs::remove_dir_all(&fresh);
+    let st = Command::new("ditto")
+        .arg(src)
+        .arg(&fresh)
+        .status()
+        .map_err(|e| e.to_string())?;
+    if !st.success() {
+        let _ = std::fs::remove_dir_all(&fresh);
+        return Err("Copying the app failed.".into());
+    }
+    let _ = std::fs::remove_dir_all(&dest);
+    std::fs::rename(&fresh, &dest).map_err(|e| e.to_string())?;
+    Ok(dest)
 }
 
 /// The look of the shared folder: raise when `assets/macos/folder.png` changes, so
@@ -799,6 +809,32 @@ mod tests {
 
     use super::*;
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn going_back_replaces_the_whole_bundle() {
+        let d = std::env::temp_dir().join(format!("suite-back-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let make = |v: &str, extra: bool| {
+            let app = d.join(v).join("X.app");
+            std::fs::create_dir_all(app.join("Contents")).unwrap();
+            let plist = format!("<key>CFBundleShortVersionString</key><string>{v}</string>");
+            std::fs::write(app.join("Contents/Info.plist"), plist).unwrap();
+            if extra {
+                std::fs::write(app.join("Contents/only-in-the-new-one"), b"").unwrap();
+            }
+            app
+        };
+        let (new, old) = (make("1.1.0", true), make("1.0.0", false));
+        let to = d.join("Applications");
+        std::fs::create_dir_all(&to).unwrap();
+        let dest = replace_bundle(&new, &to, "X.app").unwrap();
+        assert_eq!(bundle_version(&dest).as_deref(), Some("1.1.0"));
+        let dest = replace_bundle(&old, &to, "X.app").unwrap();
+        assert_eq!(bundle_version(&dest).as_deref(), Some("1.0.0"));
+        assert!(!dest.join("Contents/only-in-the-new-one").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
     #[test]
     fn registry_output() {
         let out = "\r\nHKEY_CURRENT_USER\\Software\\...\\{B7E1}_is1\r\n    DisplayVersion    REG_SZ    0.4.0\r\n    InstallLocation    REG_SZ    C:\\Users\\a b\\AppData\\Local\\Programs\\Show Master\\\r\n";
@@ -912,17 +948,25 @@ mod tests {
         std::env::set_var("XDG_DATA_HOME", home.join("data"));
         std::env::set_var("HOME", &home);
         // An archive like the Show Master release: one folder with the program.
-        let src = home.join("pkg/demo-1.0.0-linux-x86_64");
-        std::fs::create_dir_all(&src).unwrap();
-        std::fs::write(src.join("demo"), "#!/bin/sh\necho demo 1.0.0\n").unwrap();
-        let file = home.join("demo-1.0.0-linux-x86_64.tar.gz");
-        let gz = flate2::write::GzEncoder::new(
-            std::fs::File::create(&file).unwrap(),
-            flate2::Compression::fast(),
-        );
-        let mut t = tar::Builder::new(gz);
-        t.append_dir_all("demo-1.0.0-linux-x86_64", &src).unwrap();
-        t.into_inner().unwrap().finish().unwrap();
+        let archive = |v: &str, extra: Option<&str>| {
+            let name = format!("demo-{v}-linux-x86_64");
+            let src = home.join("pkg").join(&name);
+            std::fs::create_dir_all(&src).unwrap();
+            std::fs::write(src.join("demo"), format!("#!/bin/sh\necho demo {v}\n")).unwrap();
+            if let Some(e) = extra {
+                std::fs::write(src.join(e), b"").unwrap();
+            }
+            let file = home.join(format!("{name}.tar.gz"));
+            let gz = flate2::write::GzEncoder::new(
+                std::fs::File::create(&file).unwrap(),
+                flate2::Compression::fast(),
+            );
+            let mut t = tar::Builder::new(gz);
+            t.append_dir_all(&name, &src).unwrap();
+            t.into_inner().unwrap().finish().unwrap();
+            file
+        };
+        let file = archive("1.0.0", None);
         let app = AppDef {
             id: "demo".into(),
             name: "Demo".into(),
@@ -938,7 +982,14 @@ mod tests {
             }),
             dev: None,
         };
+        // First a newer one, then back to the older: nothing of the newer stays.
+        install_tarball(&app, &archive("1.1.0", Some("new.dat")), "1.1.0").unwrap();
+        let inst = installed(&app).unwrap();
+        assert_eq!(inst.version.as_deref(), Some("1.1.0"));
+        let folder = inst.path.parent().unwrap().to_path_buf();
+        assert!(folder.join("new.dat").exists());
         install_tarball(&app, &file, "1.0.0").unwrap();
+        assert!(!folder.join("new.dat").exists());
         let inst = installed(&app).unwrap();
         assert_eq!(inst.version.as_deref(), Some("1.0.0"));
         assert!(inst.path.ends_with("showtime-suite/apps/demo/demo"));

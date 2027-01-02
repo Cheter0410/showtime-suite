@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.3.0
+
+- **Earlier versions…** on every card lists the releases that have a file for this system, with date and what's new,
+  and installs the chosen one the same way as an update (checksum, never while the app runs). It warns first that
+  files saved with the newer version may not open in the older one.
+- After going back the newer version is held back: the card says so, and "Update all" leaves it out, until an even
+  newer one appears, the newest is installed by hand, or "Offer … again" is clicked.
+- When an installer leaves the newer version in place, the card says so and what to do.
+- **macOS:** two apps can be installed at the same time.
+
 ## 1.2.0
 
 - **Update all:** with two updates or more (Showtime Suite counts) one button installs them one after another,

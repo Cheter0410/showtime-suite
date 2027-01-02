@@ -32,6 +32,8 @@ pub struct Release {
     pub version: String,
     pub notes: String,
     pub page: String,
+    /// The day it was published, `2026-12-27`.
+    pub date: String,
     pub assets: Vec<Asset>,
 }
 
@@ -138,8 +140,35 @@ pub fn parse_release(json: &Value) -> Option<Release> {
             .and_then(Value::as_str)
             .unwrap_or_default()
             .to_string(),
+        date: json
+            .get("published_at")
+            .and_then(Value::as_str)
+            .and_then(|d| d.split('T').next())
+            .unwrap_or_default()
+            .to_string(),
         assets,
     })
+}
+
+/// Every release `usable` accepts, the newest version first.
+pub fn usable(mut all: Vec<Release>, usable: impl Fn(&Release) -> bool) -> Vec<Release> {
+    all.retain(|r| usable(r));
+    all.sort_by_key(|r| std::cmp::Reverse(parts(&r.version)));
+    all
+}
+
+/// `2026-12-27` as `27 Dec 2026`; anything else as it is.
+pub fn nice_date(d: &str) -> String {
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let mut it = d.split('-');
+    let nice = (|| {
+        let (y, m, day) = (it.next()?, it.next()?, it.next()?);
+        let month = MONTHS.get(m.parse::<usize>().ok()?.checked_sub(1)?)?;
+        Some(format!("{} {month} {y}", day.trim_start_matches('0')))
+    })();
+    nice.unwrap_or_else(|| d.to_string())
 }
 
 fn parts(v: &str) -> Vec<u64> {
@@ -252,6 +281,23 @@ mod tests {
             "0.2.0"
         );
         assert!(newest(&published(&serde_json::json!([])), mac).is_none());
+    }
+
+    #[test]
+    fn the_list_of_versions_is_what_fits_newest_first() {
+        let list = serde_json::json!([
+            {"tag_name": "v0.9.0", "published_at": "2026-11-02T10:00:00Z", "assets": [{"name": "a.dmg", "browser_download_url": "u"}]},
+            {"tag_name": "v0.11.0", "prerelease": true, "assets": [{"name": "a.dmg", "browser_download_url": "u"}]},
+            {"tag_name": "v0.10.0", "assets": [{"name": "a.dmg", "browser_download_url": "u"}]},
+            {"tag_name": "v0.10.1", "assets": [{"name": "a.exe", "browser_download_url": "u"}]}
+        ]);
+        let v = usable(published(&list), |r| r.asset("", ".dmg").is_some());
+        let names: Vec<_> = v.iter().map(|r| r.version.as_str()).collect();
+        assert_eq!(names, ["0.10.0", "0.9.0"]);
+        assert_eq!(v[1].date, "2026-11-02");
+        assert_eq!(nice_date(&v[1].date), "2 Nov 2026");
+        assert_eq!(nice_date("2026-13-01"), "2026-13-01");
+        assert_eq!(nice_date(""), "");
     }
 
     #[test]

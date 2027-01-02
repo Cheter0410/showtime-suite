@@ -19,6 +19,9 @@ pub struct Settings {
     pub dev_mode: bool,
     /// App id -> folder of its source checkout (chosen by hand).
     pub repos: BTreeMap<String, String>,
+    /// App id -> version not to offer: the user went back to an older one.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub held: BTreeMap<String, String>,
     /// "Update all" is restarting Showtime Suite: what to tell afterwards.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pending: Option<crate::batch::Pending>,
@@ -446,5 +449,11 @@ mod tests {
         s.repos.insert("showmaster".into(), "/x/y".into());
         let t = serde_json::to_string(&s).unwrap();
         assert_eq!(serde_json::from_str::<Settings>(&t).unwrap(), s);
+        s.held.insert("lantern".into(), "1.11.0".into());
+        let t = serde_json::to_string(&s).unwrap();
+        assert_eq!(serde_json::from_str::<Settings>(&t).unwrap(), s);
+        // Settings of 1.1.3.
+        let old: Settings = serde_json::from_str(r#"{"dev_mode":true,"repos":{}}"#).unwrap();
+        assert!(old.dev_mode && old.held.is_empty() && old.pending.is_none());
     }
 }

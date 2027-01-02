@@ -8,6 +8,10 @@ Beamweave and whatever comes next. Written in Rust (egui), for macOS, Windows an
 - **Update all** (from two updates on) installs them one after another, Showtime Suite last: a running app is
   skipped, a failure does not stop the others, "Stop" ends it after the current one, and a summary says what
   came of each.
+- **Earlier versions…** on a card goes back to an older release (or to any other). The newer version is then held
+  back: not offered and not part of "Update all", until an even newer one appears or "Offer … again" is clicked.
+  Files saved with the newer version may not open in the older one, and an app with its own updater may still
+  offer the newer version itself. Not for Showtime Suite itself.
 - A running app is never replaced (a show may be going on).
 - **Remove…** on a card uninstalls the app (macOS: the bundle, Windows: its own uninstaller, Linux: the
   folder, menu entry and command). Settings and files made with it stay. A copy the system installed

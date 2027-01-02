@@ -22,6 +22,8 @@ struct World {
     broken: Option<String>,
     /// The download of this app waits until it is taken out.
     held_up: Option<String>,
+    /// Its installer ends without an error but changes nothing.
+    stubborn: Option<String>,
     log: Vec<String>,
 }
 
@@ -78,7 +80,9 @@ impl Ops for Fake {
         let mut w = self.world();
         assert!(!w.running.contains(&app.id), "a running app is replaced");
         w.log.push(format!("install {} {version}", app.id));
-        w.installed.insert(app.id.clone(), version.into());
+        if w.stubborn.as_ref() != Some(&app.id) {
+            w.installed.insert(app.id.clone(), version.into());
+        }
         Ok(())
     }
 
@@ -316,4 +320,171 @@ fn the_launcher_comes_last_and_the_summary_waits_for_its_restart() {
         ["install lantern 1.1.0", "install self 99.0.0", "quit"]
     );
     let _ = std::fs::remove_file(file);
+}
+
+/// Lantern 1.11.0 is installed, with two older versions (and one without a file for this system).
+fn lantern_world() -> World {
+    let cat = Catalog::built_in();
+    let Some(def) = cat.apps.iter().find(|a| a.id == "lantern") else {
+        return World::default();
+    };
+    let mut elsewhere = listed(def, "1.10.0");
+    elsewhere["assets"][0]["name"] = json!("lantern-1.10.0.other");
+    let mut pre = listed(def, "1.12.0");
+    pre["prerelease"] = json!(true);
+    World {
+        releases: HashMap::from([(
+            def.releases.clone(),
+            vec![
+                pre,
+                listed(def, "1.11.0"),
+                elsewhere,
+                listed(def, "1.9.0"),
+                listed(def, "1.7.0"),
+            ],
+        )]),
+        ..World::default()
+    }
+}
+
+/// Click the nth "Install" in the list of versions of Lantern (the other tiles have no release).
+fn choose(h: &mut Window, nth: usize) {
+    until(h, "the list", |l| {
+        l.cards
+            .iter()
+            .any(|c| c.versions.as_ref().is_some_and(|v| v.list.is_some()))
+    });
+    if let Some(n) = h.get_all_by_label("Install").nth(nth) {
+        n.click();
+    }
+    h.run_steps(3);
+}
+
+fn no_jobs(l: &Launcher) -> bool {
+    l.cards.iter().all(|c| c.job.is_none())
+}
+
+#[test]
+fn going_back_installs_the_chosen_version_and_holds_the_newer_one_back() {
+    let file = temp_file("held");
+    let settings = Settings {
+        file: Some(file.clone()),
+        ..Settings::default()
+    };
+    let (mut h, fake) = window_with(
+        Catalog::built_in(),
+        settings,
+        lantern_world(),
+        &[("lantern", "1.11.0", "")],
+        WIDE,
+    );
+    click(&mut h, "Earlier versions…");
+    until(&mut h, "the list", |l| {
+        l.cards
+            .iter()
+            .any(|c| c.versions.as_ref().is_some_and(|v| v.list.is_some()))
+    });
+    // Neither the prerelease nor the one without a file for this system.
+    assert!(h.query_by_label("1.12.0").is_none() && h.query_by_label("1.10.0").is_none());
+    h.get_by_label("1.9.0");
+    assert_eq!(h.get_all_by_label("27 Dec 2026").count(), 3);
+    super::ui_tests::shot(&mut h, "back-1-list");
+    choose(&mut h, 1);
+    super::ui_tests::shot(&mut h, "back-2-ask");
+    assert!(installs(&fake).is_empty(), "it asks first");
+    click(&mut h, "Install 1.7.0");
+    until(&mut h, "it is installed", |l| {
+        no_jobs(l) && !l.settings.held.is_empty()
+    });
+    until(&mut h, "the card knows", |l| {
+        l.cards.iter().any(|c| held_back(c) == Some("1.11.0"))
+    });
+    assert_eq!(installs(&fake), ["install lantern 1.7.0"]);
+    h.get_by_label("Installed 1.7.0 · 1.11.0 held back");
+    assert!(h.query_by_label("Update to 1.11.0").is_none());
+    assert!(
+        h.state().updates().is_empty(),
+        "\"Update all\" leaves it out"
+    );
+    super::ui_tests::shot(&mut h, "back-3-held");
+
+    // Remembered over a restart.
+    assert_eq!(
+        Settings::load_from(Some(file.clone())).held.get("lantern"),
+        Some(&"1.11.0".to_string())
+    );
+
+    // A newer one than the one held back is offered.
+    let cat = Catalog::built_in();
+    let def = cat.apps.iter().find(|a| a.id == "lantern").cloned();
+    if let (Some(def), Some(list)) = (
+        def,
+        fake.world().releases.values_mut().find(|l| l.len() == 5),
+    ) {
+        list.insert(0, listed(&def, "1.12.0"));
+    }
+    click(&mut h, "Check for updates");
+    until(&mut h, "1.12.0 is offered", |l| l.updates().len() == 1);
+    click(&mut h, "Update to 1.12.0");
+    until(&mut h, "it is installed", |l| {
+        no_jobs(l) && l.settings.held.is_empty()
+    });
+    assert!(Settings::load_from(Some(file.clone())).held.is_empty());
+    let _ = std::fs::remove_file(file);
+}
+
+#[test]
+fn a_version_held_back_can_be_offered_again() {
+    let mut settings = Settings::default();
+    settings.held.insert("lantern".into(), "1.11.0".into());
+    let (mut h, _) = window_with(
+        Catalog::built_in(),
+        settings,
+        lantern_world(),
+        &[("lantern", "1.7.0", "")],
+        WIDE,
+    );
+    assert!(h.query_by_label("Update to 1.11.0").is_none());
+    click(&mut h, "Offer 1.11.0 again");
+    h.get_by_label("Update to 1.11.0");
+    assert!(h.state().settings.held.is_empty());
+}
+
+#[test]
+fn an_installer_that_does_not_go_back_is_told() {
+    let world = World {
+        stubborn: Some("lantern".into()),
+        ..lantern_world()
+    };
+    let (mut h, _) = window(world, &[("lantern", "1.11.0", "")], [520.0, 900.0]);
+    // Scroll to Lantern's tile (the third one).
+    h.get_by_label("Earlier versions…").scroll_to_me();
+    h.run_steps(3);
+    click(&mut h, "Earlier versions…");
+    choose(&mut h, 0);
+    click(&mut h, "Install 1.9.0");
+    until(&mut h, "it is through", |l| {
+        no_jobs(l) && l.cards.iter().any(|c| c.message.is_some())
+    });
+    let told = |c: &Card| {
+        c.message
+            .as_ref()
+            .is_some_and(|(m, e)| *e && m.starts_with("1.11.0 is still installed"))
+    };
+    assert!(h.state().cards.iter().any(told));
+    assert!(h.state().settings.held.is_empty(), "nothing is held back");
+    super::ui_tests::shot(&mut h, "back-4-stubborn-narrow");
+}
+
+#[test]
+fn no_way_back_while_the_app_runs() {
+    let world = World {
+        running: vec!["lantern".into()],
+        ..lantern_world()
+    };
+    let (mut h, fake) = window(world, &[("lantern", "1.11.0", "")], WIDE);
+    click(&mut h, "Earlier versions…");
+    choose(&mut h, 0);
+    assert!(h.query_by_label("Install 1.9.0").is_none());
+    assert!(installs(&fake).is_empty());
 }
